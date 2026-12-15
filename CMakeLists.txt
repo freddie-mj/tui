@@ -8,6 +8,8 @@ add_link_options(-fsanitize=address,undefined)
 add_library(dashboard STATIC
         src/tui/glyphs.c
         src/tui/glyphs.h
+        src/tui/paint.c
+        src/tui/paint.h
         src/tui/screen.c
         src/tui/screen.h)
 target_include_directories(dashboard PUBLIC src)
