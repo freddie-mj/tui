@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Dashboard directions</title>
+<meta name="viewport" content="width=device-width">
+<style>
+*{box-sizing:border-box;min-width:0}body{margin:0;font:16px/1.55 -apple-system,"Segoe UI",sans-serif;color:#E9E2F0;background:#0E0D1C}
+section{padding:40px max(16px,calc((100vw - 900px)/2))}
+.wd{background:#0E0D1C}.wl{background:#E4DBE8;color:#2D2644}.ad{background:#121015;color:#EAE3E6}.al{background:#DAD0CD;color:#332A36}
+h1{font-size:36px;line-height:1.1;margin:0 0 12px}h2{font-size:30px;line-height:1.1;margin:0 0 10px}p{max-width:68ch;margin:0 0 18px}
+.scroll{overflow-x:auto;margin:20px 0 14px}
+.grid{font:14.95px/18px Menlo,"DejaVu Sans Mono",Consolas,monospace;width:900px;white-space:pre;font-variant-ligatures:none}
+.grid div{height:18px;display:flex}.grid span{display:block;height:18px;flex:none;overflow:hidden}
+button{font:inherit;font-size:14px;min-height:44px;padding:0 16px;border:1px solid currentColor;border-radius:6px;background:none;color:inherit;cursor:pointer}
+button:focus-visible{outline:3px solid #F0C274;outline-offset:2px}
+table{border-collapse:collapse;font-size:14px;width:100%;margin-top:28px}th,td{text-align:left;padding:6px 10px 6px 0;border-bottom:1px solid #8886}
+i{display:inline-block;width:18px;height:18px;border-radius:3px;vertical-align:-4px;margin-right:8px;border:1px solid #8888}code{font:13px Menlo,monospace}
+</style></head><body>
+<section class="wd"><h1>Two directions for the dashboard</h1>
+<p>Both are 100 columns by 30 rows with the same content, and To-do has focus in each. In the app, the t key will swap between dark and light.</p>
+<h2>A. Afterglow</h2>
+<p>Four rows of sunset sit above plain bordered panels. Animation stays inside the sky, so nothing moves beside text you are reading. The calendar pairs a small month with an agenda.</p>
+{{afterglow_dark}}<button data-g="afterglow_dark">Copy as text</button></section>
+<section class="wl"><p>In light mode the sky turns to a pale afternoon and the stars go away.</p>{{afterglow_light}}<button data-g="afterglow_light">Copy as text</button>
+<div class="scroll"><table><tr><th>Role</th><th>Dark</th><th>Light</th></tr>{{afterglow_pal}}</table></div>
+<p>Lowest text contrast: {{low_afterglow_dark}} dark, {{low_afterglow_light}} light.</p></section>
+<section class="ad"><h2>B. Ephemeris</h2>
+<p>No borders. Background tone separates the panels, and the focused one lifts and gains a gold bar. The splash colours survive in the large date. The moon shows the real phase. The calendar is a seven-day strip.</p>
+{{ephemeris_dark}}<button data-g="ephemeris_dark">Copy as text</button></section>
+<section class="al">{{ephemeris_light}}<button data-g="ephemeris_light">Copy as text</button>
+<div class="scroll"><table><tr><th>Role</th><th>Dark</th><th>Light</th></tr>{{ephemeris_pal}}</table></div>
+<p>Lowest text contrast: {{low_ephemeris_dark}} dark, {{low_ephemeris_light}} light.</p></section>
+<script>
+document.querySelectorAll('button').forEach(b=>b.onclick=async()=>{
+const t=[...b.parentNode.querySelectorAll('.grid>div')].map(d=>d.textContent).join('\n');
+try{await navigator.clipboard.writeText(t);b.textContent='Copied'}catch{b.textContent='Copy failed, use the .txt file'}
+setTimeout(()=>b.textContent='Copy as text',1500)})
+</script></body></html>
