@@ -109,7 +109,7 @@ def body(g, theme, focus):
     g.put(25, 66, "Fri 18", "text", BOLD); event(26, 66, "15:00", "Demo", "1h")
 
     c = 4
-    for key, what in (("Tab", "move"), ("Enter", "open"), ("t", "theme"), ("m", "light" if g.mode == "dark" else "dark"), ("q", "quit")):
+    for key, what in (("Tab", "move"), ("Enter", "open"), ("t", "theme"), ("m", "light" if g.mode == "dark" else "dark"), ("s", "saver"), ("q", "quit")):
         g.put(29, c, key, "text", BOLD); c += len(key) + 1
         g.put(29, c, what, "muted"); c += len(what) + 3
 

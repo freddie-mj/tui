@@ -4,6 +4,7 @@
 
 #include "tui/glyphs.h"
 #include "tui/paint.h"
+#include "views/calendar_agenda.h"
 #include "views/quote_view.h"
 
 // The header is the first thing to go when space is short.
@@ -11,18 +12,21 @@
 #define HEADER_MIN_COLS 64
 #define FOOTER_ROWS 1
 
+static void update_saver(App *app, int64_t now_ms);
+static void paint_app(const App *app, const Screen *scr);
 static bool header_fits(const Screen *scr);
 static const Palette *palette(const App *app);
 static Rect view_area(ViewId id, Rect whole);
 static void paint_view(const App *app, ViewId id, const Screen *scr, Rect area);
 static void paint_footer(const App *app, const Screen *scr, Rect area);
+static bool start_saver(App *app, const Event *event);
 static bool change_look(App *app, const Event *event);
 static void move_focus(App *app, const Event *event);
 static bool pasted_text(const Event *event, Event *pasted);
 
 void app_init(App *app)
 {
-    *app = (App){ .focused = VIEW_TODO, .settings = settings_load() };
+    *app = (App){ .focused = VIEW_TODO, .used = true, .settings = settings_load() };
     todo_view_init(&app->todo);
     quotes_load(&app->quotes);
     calendar_sync_start(&app->calendar_sync);
@@ -43,19 +47,77 @@ void app_free(App *app)
 
 void app_update(App *app, const Screen *scr, const int64_t now_ms, const time_t time)
 {
-    const bool visible = !app->fullscreen && header_fits(scr);
+    update_saver(app, now_ms);
+    const bool hidden = app->saving && app->saver.leaving_ms < SAVER_GONE_MS;
+    const bool visible = !app->fullscreen && !hidden && header_fits(scr);
     header_update(&app->header, theme_get(app->settings.theme), app->settings.mode, visible, now_ms, time);
     todo_view_update(&app->todo, day_from_tm(&app->header.state.now), scr->rows);
     calendar_sync_update(&app->calendar_sync, now_ms);
     calendar_view_update(&app->calendar, time, scr->rows);
 }
 
+// When the next event starts, if that is soon, or 0.
+static int64_t event_soon(const App *app)
+{
+    char words[WORDS_BYTES];
+    const int next = agenda_next(&app->calendar, words);
+    const int64_t start = next == -1 ? 0 : agenda_event(&app->calendar, next)->fields.start;
+    return start - app->calendar.time <= APP_EVENT_SOON ? start : 0;
+}
+
+static void update_saver(App *app, const int64_t now_ms)
+{
+    if (app->used) {
+        app->used_ms = now_ms;
+        app->used = false;
+    }
+    // Something half typed, or a question, would be hidden. Those wait until you come back to them
+    const bool busy = app->fullscreen && ((app->focused == VIEW_TODO && app->todo.mode != LIST_BROWSING)
+        || (app->focused == VIEW_CALENDAR && app->calendar.mode != LIST_BROWSING));
+    const int64_t soon = event_soon(app); // it stays away until that has started, unless asked for
+    if (!app->saving && (app->saver_due || (!busy && soon == 0 && now_ms - app->used_ms >= APP_IDLE_MS))) {
+        app->saving = true;
+        app->saver_start_ms = now_ms;
+        app->saver_leave_ms = -1;
+        app->saver_event = soon;
+        app->saver.seed = (int)(now_ms % 100000);
+    }
+    app->saver_due = false;
+    if (!app->saving) {
+        return;
+    }
+
+    app->saver.elapsed_ms = now_ms - app->saver_start_ms;
+    if (app->saver_leave_ms == -1 && soon != 0 && soon != app->saver_event && app->saver.elapsed_ms >= SAVER_IN_MS) {
+        app->saver_leave_ms = now_ms;
+    }
+    app->saver.leaving_ms = app->saver_leave_ms == -1 ? SAVER_STAYING : now_ms - app->saver_leave_ms;
+    app->saving = app->saver.leaving_ms < SAVER_LEAVE_MS;
+}
+
 int app_timeout(const App *app, const int64_t now_ms, const int limit)
 {
+    if (app->saving) {
+        const int wait = saver_timeout(&app->saver);
+        return wait < limit ? wait : limit;
+    }
     return header_timeout(&app->header, now_ms, limit);
 }
 
 void app_paint(const App *app, const Screen *scr)
+{
+    if (!app->saving || saver_shows_app(&app->saver)) {
+        paint_app(app, scr);
+    }
+    if (app->saving) {
+        char words[SAVER_WORDS_BYTES] = "";
+        static_assert(SAVER_WORDS_BYTES >= WORDS_BYTES);
+        agenda_next(&app->calendar, words); // not which event, as anyone might be looking
+        saver_paint(scr, app->settings.theme, app->settings.mode, &app->saver, &app->header.state.now, words);
+    }
+}
+
+static void paint_app(const App *app, const Screen *scr)
 {
     const Rect whole = screen_area(scr);
     const Palette *colours = palette(app);
@@ -83,6 +145,15 @@ void app_paint(const App *app, const Screen *scr)
 
 bool app_handle(App *app, const Event *event)
 {
+    if (event->type == EVENT_UNKNOWN) {
+        return true; // perhaps not even a key
+    }
+    app->used = true;
+    if (app->saving || app->saver_due) {
+        app->saving = app->saver_due = false;
+        app->pasting = event->type == EVENT_PASTE_START;
+        return !(event->type == EVENT_CTRL && event->ch == 'c'); // any other key only wakes it, even q
+    }
     if (event->type == EVENT_PASTE_START || event->type == EVENT_PASTE_END) {
         app->pasting = event->type == EVENT_PASTE_START;
         return true;
@@ -96,7 +167,7 @@ bool app_handle(App *app, const Event *event)
     }
 
     if (!app->fullscreen) {
-        if (!change_look(app, event)) {
+        if (!start_saver(app, event) && !change_look(app, event)) {
             move_focus(app, event);
         }
         return !app_is_quit(event);
@@ -114,7 +185,9 @@ bool app_handle(App *app, const Event *event)
             view->leave(view->state);
         }
     }
-    change_look(app, event);
+    if (!start_saver(app, event)) {
+        change_look(app, event);
+    }
     return !app_is_quit(event);
 }
 
@@ -226,6 +299,7 @@ static void paint_footer(const App *app, const Screen *scr, const Rect area)
         { "Enter", "open" },
         { "t", "theme" },
         { "m", app->settings.mode == MODE_DARK ? "light" : "dark" },
+        { "s", "saver" },
         { "q", "quit" },
     };
     const uint8_t plain = 0, bold = ATTR_BOLD;
@@ -237,6 +311,16 @@ static void paint_footer(const App *app, const Screen *scr, const Rect area)
         stamp(scr, area, hints[i][1], 0, col, &colours->muted, nullptr, &plain);
         col += text_cells(hints[i][1]) + 3;
     }
+}
+
+// Returns true if the event asked for the screen saver.
+static bool start_saver(App *app, const Event *event)
+{
+    if (event->type != EVENT_CHAR || event->ch != 's') {
+        return false;
+    }
+    app->saver_due = true;
+    return true;
 }
 
 // Returns true if the event switched the theme or its mode.

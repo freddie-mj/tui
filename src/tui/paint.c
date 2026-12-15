@@ -20,6 +20,11 @@ uint32_t mix_colour(const uint32_t from, const uint32_t to, const int step, cons
     return mixed;
 }
 
+uint32_t blend_colour(const uint32_t from, const uint32_t to, const double part)
+{
+    return mix_colour(from, to, (int)lround(fmin(1, fmax(0, part)) * 1000), 1000);
+}
+
 static double brightness(const uint32_t colour)
 {
     static constexpr double WEIGHTS[] = { 0.0722, 0.7152, 0.2126 }; // blue, green, red
@@ -55,6 +60,14 @@ void fill(const Screen *scr, const Rect area, const uint32_t cp, const uint32_t 
                 *cell = (Cell){ .ch = cp, .fg = *fg, .bg = *bg, .attr = *attributes };
             }
         }
+    }
+}
+
+void fade_screen(const Screen *scr, const uint32_t bg, const double shown)
+{
+    for (int i = 0; shown < 1 && i < scr->rows * scr->cols; i++) {
+        scr->back[i].fg = blend_colour(bg, scr->back[i].fg, shown);
+        scr->back[i].bg = blend_colour(bg, scr->back[i].bg, shown);
     }
 }
 

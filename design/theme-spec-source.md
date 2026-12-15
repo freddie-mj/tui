@@ -15,7 +15,7 @@ A theme changes colours, panel style and the four header rows. It never moves bo
 
 Focus in Afterglow is a gold border, bold gold title and `Enter open` in the bottom edge. In Ephemeris it is the `raised` tone, a gold `▌` down the left edge and a bold gold title. Afterglow separates today with `│`; Ephemeris lifts today's column to `raised`, or drops it to `panel` when the calendar is focused and already raised.
 
-Keys: `t` next theme, `m` dark or light. Both act on the dashboard. In fullscreen the view gets the key first, so typing a "t" into a to-do stays safe. The last choice is saved, so the app opens as it was left. The themes used to be called Window and Almanac, and a choice saved under those names still works.
+Keys: `t` next theme, `m` dark or light, `s` screen saver. All act on the dashboard. In fullscreen the view gets the key first, so typing a "t" into a to-do stays safe. The last theme and mode are saved, so the app opens as it was left. The themes used to be called Window and Almanac, and a choice saved under those names still works.
 
 ## Colours
 
@@ -73,7 +73,34 @@ There is very little in it, but it is never quite still. The sky is a gradient o
 | 2.9 and 3.5 | the owl blinks, then the cat |
 | 3.9 to 4.6 | the scene fades out, then the app fades in |
 
-Both animals look towards the logo. The logo is one flat colour with no outline, at least 4.5:1 against the sky. The animals are drawn at twice their size from 70 by 20, at their own size from 44 by 14, and not at all below that. The colours are each theme's own, kept in `src/splash.c`.
+Both animals look towards the logo. The logo is one flat colour with no outline, at least 4.5:1 against the sky. The animals are drawn at twice their size from 70 by 20, at their own size from 44 by 14, and not at all below that. The sky's colours are each theme's own, kept in `src/sky.c`.
+
+## Screen saver
+
+The splash screen's sky at about a third of the speed, with a clock in the logo's colour and strokes. Under the clock is how long until the next event, such as `Next in 25m`, if there is one within a week. It never says which event, as anyone might be looking.
+
+| | |
+|---|---|
+| Starts | with `s`, or after 5 minutes without a key |
+| Doesn't start by itself | while a form or a question is open, or in the 5 minutes before an event |
+| Ends | with any key, which does nothing else, not even `q`. Only `Ctrl+C` quits |
+| Fades back by itself | 5 minutes before an event, over 1.5 seconds, unless it was started later than that |
+
+The app fades out for half a second, then the sky fades in for a second. Waking is immediate, and goes back to exactly what was showing. The clock moves a few cells every 3 minutes, so that it doesn't mark the screen. It draws 4 frames a second, because it may run for hours, and 16 while it fades or has a visitor. Below 34 columns or 6 rows the clock is plain text. The calendar keeps syncing underneath.
+
+The sky's colours follow the hour: night from 22:00 to 4:00, dawn at 7:00, day from 10:00 to 16:00 and dusk at 19:00, changing slowly in between. Dusk is the splash screen's sky. The clock and the words under it stay at least 4.5:1 against it.
+
+Something visits every minute or two, never two at once. All five come before any comes again, and they change sides each time round.
+
+| Visitor | Seconds | What it does |
+|---|---|---|
+| owl | 7 | leans in from the side near the top, looks at the clock, blinks twice and leaves |
+| cat | 7 | its ears and eyes come up at the bottom, blink twice and go |
+| cat on a stroll | 18 | walks along the bottom edge, stopping in the middle to sit for a moment |
+| moth | 14 | flutters across above the clock |
+| shooting star | 1.5 | falls across above the clock |
+
+They keep clear of the clock. The animals are drawn at twice their size from 80 by 24 and at their own from 64 by 18. Nothing visits a smaller screen.
 
 ## Selecting and editing
 
@@ -237,6 +264,10 @@ Not designed yet: a week view, making events repeat, guests, and signing in from
 - `src/themes/afterglow.c` and `src/themes/ephemeris.c`: one file per theme, with its colours, sprites and header.
 - `src/header.c`: decides which frame of each animation is showing.
 - `tests/themes_test.c`: checks the animations' timing by running a day of each theme.
+- `src/sky.c`: the rippling sky behind the splash screen and the screen saver, and its colours for each hour.
+- `src/animals.c`: draws the cat and the owl for both of them.
+- `src/visitors.c`: who visits the screen saver, and when.
+- `src/saver.c`: how the screen saver looks. `src/app.c` decides when it shows, checked by `tests/saver_test.c`.
 - `src/splash.c`: the splash screen. `tests/splash_test.c` draws every moment of it at many sizes.
 - `src/settings.c`: remembers the last theme and mode in `~/.config/tui/theme`, or under `$XDG_CONFIG_HOME` if that is set.
 - `src/todo.c`: the to-do list and its file. `src/date.c` reads and writes dates, and `src/text_field.c` is one line of typing.
