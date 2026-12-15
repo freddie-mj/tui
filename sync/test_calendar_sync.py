@@ -339,6 +339,46 @@ class SyncTest(unittest.TestCase):
                 self.sync()
                 self.assertEqual((self.titles(), self.google.events["event"]["summary"]), ([winner], winner))
 
+    def test_changes_to_different_parts_are_both_kept(self):
+        for after in (-60, 60):
+            with self.subTest(after):
+                self.google.put("event", start={"dateTime": "2026-12-16T10:00:00Z"}, location="")
+                updated = self.conflict(after, start=1797422400, end=1797426000)
+                self.google.put("event", updated=updated, summary="renamed", location="moved")
+                self.google.calls.clear()
+                self.sync()
+                row = self.rows()["event"]
+                self.assertEqual((row["title"], row["place"], row["start"], row["pending"]), ("renamed", "moved", 1797422400, 0))
+                event = self.google.events["event"]
+                self.assertEqual((event["summary"], event["start"]["dateTime"]), ("renamed", cs.to_stamp(1797422400)))
+                sent = [body for method, _, body in self.google.calls if method == "PATCH"]
+                self.assertTrue(all(set(body) == {"start", "end"} for body in sent), sent)
+
+    def test_later_change_wins_only_where_both_changed(self):
+        updated = self.conflict(60, title="mine", place="my place")
+        self.google.put("event", updated=updated, summary="theirs")
+        self.sync()
+        event = self.google.events["event"]
+        self.assertEqual((event["summary"], event["location"]), ("theirs", "my place"))
+        self.assertEqual(self.titles(), ["theirs"])
+
+    def test_changing_it_back_sends_nothing(self):
+        self.google.put("event", updated=self.conflict(-60, title="old"), summary="theirs")
+        self.google.calls.clear()
+        self.sync()
+        self.assertEqual({call[0] for call in self.google.calls}, {"GET"})
+        self.assertEqual(self.titles(), ["theirs"])
+
+    def test_edit_made_while_sending_keeps_their_other_changes(self):
+        self.google.put("event", updated=self.conflict(-60, title="first"), location="their place")
+        self.google.before_reply = lambda: self.edit_elsewhere("event", "second")
+        self.sync(waiting=1)
+        row = self.rows()["event"]
+        self.assertEqual((row["title"], row["place"], row["google_title"]), ("second", "their place", "first"))
+        self.google.calls.clear()
+        self.sync()
+        self.assertEqual(self.google.calls[0], ("PATCH", "event", {"summary": "second"}))
+
     def test_edit_against_their_delete(self):
         for after, left in ((-60, ["mine"]), (60, [])):
             with self.subTest(left):
@@ -458,6 +498,21 @@ class SyncTest(unittest.TestCase):
             INSERT INTO events VALUES ('stale', 'stale', '', 0, 1797415200, 1797418800, NULL, '"1"', 0, 0, 0);""")
         self.sync()
         self.assertEqual(self.titles(), ["mine", "other"])
+        self.assertEqual(self.google.events["e"]["summary"], "mine")
+
+    def test_upgrade_remembers_what_google_had(self):
+        self.google.put("e", summary="old")
+        self.google.put("f", summary="other")
+        self.sync()
+        self.edit("e", title="mine")
+        for field in cs.FIELDS:
+            self.db.execute("ALTER TABLE events DROP COLUMN google_" + field)
+        self.db.execute("PRAGMA user_version = 2")
+        cs.open_db().close()
+        rows = self.rows()
+        self.assertEqual((rows["e"]["google_title"], rows["f"]["google_title"]), (None, "other"))
+        self.assertEqual(rows["f"]["google_start"], rows["f"]["start"])
+        self.sync()
         self.assertEqual(self.google.events["e"]["summary"], "mine")
 
     # ---- Trouble ----

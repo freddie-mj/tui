@@ -193,7 +193,7 @@ For a repeating event, editing and deleting change only the selected occurrence.
 | Sign-in expired | `sign in needed` in the top edge; run `python3 sync/calendar_sync.py login` |
 | Can't be saved | `couldn't save that` in the top edge, and the form stays open |
 
-Changes are saved to the local database first, then sent to Google straight away. The app also syncs every 5 minutes, to pick up changes made elsewhere. If an event changed in both places, the later change wins. Nothing on screen is reloaded while a form or a delete question is open.
+Changes are saved to the local database first, then sent to Google straight away. The app also syncs every 5 minutes, to pick up changes made elsewhere. Only what you changed is sent, so a new title in Google and a new time here are both kept. If the same thing changed in both places, the later change wins. Title, place and time count separately, but a start and its end go together. Nothing on screen is reloaded while a form or a delete question is open.
 
 On the dashboard, finished events are the first to go if today doesn't fit, and `2 more` counts what is cut from the end. Below 94 columns the panel loses its month, and below 60 the days after today.
 

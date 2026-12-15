@@ -284,6 +284,11 @@ bool calendar_add(const EventFields *fields, char *id)
     return ok;
 }
 
+static bool same_time(const EventFields *a, const EventFields *b)
+{
+    return a->all_day == b->all_day && a->start == b->start && a->end == b->end;
+}
+
 bool calendar_change(const CalendarEvent *event, const EventFields *fields, char *id, const int id_space)
 {
     sqlite3 *db = open_database();
@@ -291,9 +296,14 @@ bool calendar_change(const CalendarEvent *event, const EventFields *fields, char
         return false;
     }
     snprintf(id, id_space, "%s", event->id);
-    const int rows = run(db, "UPDATE events SET title = ?4, place = ?5, all_day = ?6, start = ?7, end = ?8,"
-                             " pending = 1, edited = ?3 WHERE calendar = ?2 AND id = ?1 AND NOT deleted",
-                         event->calendar, event->id, fields);
+    // A sync may have brought in something newer since the event was loaded, so only write what differs from that.
+    const EventFields *old = &event->fields;
+    char sql[256];
+    snprintf(sql, sizeof(sql), "UPDATE events SET %s%s%spending = 1, edited = ?3 WHERE calendar = ?2 AND id = ?1 AND NOT deleted",
+             strcmp(fields->title, old->title) != 0 ? "title = ?4, " : "",
+             strcmp(fields->place, old->place) != 0 ? "place = ?5, " : "",
+             same_time(fields, old) ? "" : "all_day = ?6, start = ?7, end = ?8, ");
+    const int rows = run(db, sql, event->calendar, event->id, fields);
     const bool ok = rows > 0 || (rows == 0 && insert(db, event->calendar, fields, id));
     sqlite3_close(db);
     return ok;

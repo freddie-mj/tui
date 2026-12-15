@@ -62,6 +62,7 @@ void calendar_free(Calendar *calendar);
 // These write to the database, ready for the next sync to send. Only pass editable events. Load again to see the change.
 // Each returns false if it couldn't be saved. New events go in CALENDAR_MAIN.
 bool calendar_add(const EventFields *fields, char *id);
+// Writes only what differs from event, so anything else that a sync has brought in since it was loaded stays.
 // Adds it under a new id if it has gone in the meantime. id receives the one it ended up with.
 bool calendar_change(const CalendarEvent *event, const EventFields *fields, char *id, int id_space);
 bool calendar_delete(const CalendarEvent *event);

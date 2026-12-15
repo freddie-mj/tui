@@ -54,9 +54,9 @@ PRIMARY = "primary"
 
 # To add an event, insert it with id = new_id() and no etag. To edit one, change its fields.
 # To delete one, set deleted = 1. Each time, also set pending = 1 and edited = now in milliseconds.
-# Never clear pending or touch etag: this file does that once Google has the change.
+# Never clear pending or touch etag or the google_ columns: this file does that once Google has the change.
 # Only do this in calendars that are writable.
-VERSION = 2
+VERSION = 3
 EVENTS = """
 CREATE TABLE events (
     calendar TEXT NOT NULL DEFAULT 'primary',
@@ -72,8 +72,16 @@ CREATE TABLE events (
     pending INTEGER NOT NULL DEFAULT 0,
     deleted INTEGER NOT NULL DEFAULT 0,
     edited INTEGER NOT NULL DEFAULT 0,
+    google_title TEXT,                 -- these are as Google last sent them, so that only what has
+    google_place TEXT,                 -- changed here is sent back. All are null if it never has
+    google_all_day INTEGER,
+    google_start INTEGER,
+    google_end INTEGER,
     PRIMARY KEY (calendar, id)
 )"""
+# What is compared and sent as one. A start means nothing without its end.
+PARTS = {"title": ("title",), "place": ("place",), "time": ("all_day", "start", "end")}
+FIELDS = [field for fields in PARTS.values() for field in fields]
 CALENDARS = """
 CREATE TABLE calendars (
     id TEXT PRIMARY KEY,
@@ -139,7 +147,7 @@ def open_db():
     db.execute("PRAGMA journal_mode = WAL")  # so the app can read while this writes
     with transaction(db):
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version < VERSION:
+        if version < 2:
             # version 1 only had the main calendar, and didn't number itself
             old = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'events'").fetchone()
             if old:
@@ -151,6 +159,14 @@ def open_db():
                 db.execute("INSERT INTO events (%s) SELECT %s FROM old" % (same, same))
                 db.execute("DROP TABLE old")
                 db.execute("DROP TABLE sync")
+        if version == 2:
+            for field in FIELDS:
+                kind = "TEXT" if field in ("title", "place") else "INTEGER"
+                db.execute("ALTER TABLE events ADD COLUMN google_%s %s" % (field, kind))
+        if version < 3:
+            # what Google had before a change that is still waiting was never written down
+            db.execute("UPDATE events SET %s WHERE NOT pending" % ", ".join("google_%s = %s" % (f, f) for f in FIELDS))
+        if version < VERSION:
             db.execute("PRAGMA user_version = %d" % VERSION)
     return db
 
@@ -278,10 +294,29 @@ def to_google_time(all_day, value):
     return {"dateTime": to_stamp(value), "date": None}
 
 
-def to_google(row):
-    return {"summary": row["title"], "location": row["place"],
-            "start": to_google_time(row["all_day"], row["start"]),
-            "end": to_google_time(row["all_day"], row["end"])}
+def to_google(row, parts=tuple(PARTS)):
+    body = {}
+    if "title" in parts:
+        body["summary"] = row["title"]
+    if "place" in parts:
+        body["location"] = row["place"]
+    if "time" in parts:
+        body["start"] = to_google_time(row["all_day"], row["start"])
+        body["end"] = to_google_time(row["all_day"], row["end"])
+    return body
+
+
+def from_google(item):
+    return {"title": item.get("summary", ""), "place": item.get("location", ""), "all_day": int("date" in item["start"]),
+            "start": from_google_time(item["start"]), "end": from_google_time(item["end"])}
+
+
+def differs(part, one, two):
+    return any(one[field] != two[field] for field in PARTS[part])
+
+
+def as_google_had_it(row):
+    return {field: row["google_" + field] for field in FIELDS}
 
 
 def store(db, calendar, item):
@@ -289,26 +324,29 @@ def store(db, calendar, item):
     if item["status"] == "cancelled":
         db.execute("DELETE FROM events WHERE calendar = ? AND id = ?", (calendar, item["id"]))
         return
-    db.execute("INSERT OR REPLACE INTO events"
-               " (calendar, id, uid, title, place, all_day, start, end, series, etag)"
-               " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-               (calendar, item["id"], item.get("iCalUID"), item.get("summary", ""), item.get("location", ""), "date" in item["start"],
-                from_google_time(item["start"]), from_google_time(item["end"]),
-                item.get("recurringEventId"), item["etag"]))
+    fields = from_google(item)
+    row = {"calendar": calendar, "id": item["id"], "uid": item.get("iCalUID"), "series": item.get("recurringEventId"),
+           "etag": item["etag"], **fields, **{"google_" + field: value for field, value in fields.items()}}
+    db.execute("INSERT OR REPLACE INTO events (%s) VALUES (%s)" % (", ".join(row), ", ".join(":" + name for name in row)), row)
 
 
 # ---- Sending ----
 
 def settle(db, row, item):
     """Google has answered about row. If the app has changed it again since, keep that change for
-    next time, and only note which version it now follows."""
+    next time, and take the rest from Google."""
     with transaction(db):
-        now = db.execute("SELECT edited FROM events WHERE calendar = ? AND id = ?", (row["calendar"], row["id"])).fetchone()
+        now = db.execute("SELECT * FROM events WHERE calendar = ? AND id = ?", (row["calendar"], row["id"])).fetchone()
         if now["edited"] == row["edited"]:
             store(db, row["calendar"], item)
-        else:
-            db.execute("UPDATE events SET etag = ? WHERE calendar = ? AND id = ?",
-                       (item["etag"], row["calendar"], row["id"]))
+        elif item["status"] != "cancelled":  # if it is, the old etag makes send() look at it again
+            theirs = from_google(item)
+            new = {"etag": item["etag"], **{"google_" + field: value for field, value in theirs.items()}}
+            for part, fields in PARTS.items():
+                if not differs(part, now, row):
+                    new.update({field: theirs[field] for field in fields})
+            db.execute("UPDATE events SET %s WHERE calendar = :calendar AND id = :id" % ", ".join("%s = :%s" % (n, n) for n in new),
+                       {**new, "calendar": row["calendar"], "id": row["id"]})
 
 
 def forget(db, row):
@@ -323,13 +361,14 @@ def add(db, google, row):
     settle(db, row, google.call("POST", path_to(row["calendar"]), body={"id": row["id"], **body}))
 
 
-def change(db, google, row, etag, revive=False):
+def change(db, google, row, etag, parts, revive=False):
     path = path_to(row["calendar"], row["id"])
     if not row["deleted"]:
-        body = to_google(row)
+        body = to_google(row, parts)
         if revive:
             body["status"] = "confirmed"
-        settle(db, row, google.call("PATCH", path, body=body, etag=etag))
+        # with nothing to send, it was changed and then changed back
+        settle(db, row, google.call("PATCH", path, body=body, etag=etag) if body else google.call("GET", path))
         return
     if row["series"]:
         google.call("PATCH", path, body={"status": "cancelled"}, etag=etag)  # only this occurrence
@@ -340,11 +379,13 @@ def change(db, google, row, etag, revive=False):
 
 def send(db, google, row):
     adding = row["etag"] is None and not row["deleted"]
+    before = as_google_had_it(row)
+    changed = [part for part in PARTS if differs(part, row, before)]
     try:
         if adding:
             add(db, google, row)
         else:
-            change(db, google, row, row["etag"])
+            change(db, google, row, row["etag"], changed)
         return
     except Refused as error:
         # 409: an earlier run added it but stopped before hearing back. 412: it changed there too.
@@ -361,15 +402,29 @@ def send(db, google, row):
     if theirs is None and not row["deleted"]:
         # Google has no trace of it, so there is nothing to compare with. Keep the edit, as a new event.
         fresh = new_id()
-        db.execute("UPDATE events SET id = ?, etag = NULL, series = NULL, uid = NULL"
-                   " WHERE calendar = ? AND id = ?", (fresh, row["calendar"], row["id"]))
+        db.execute("UPDATE events SET id = ?, etag = NULL, series = NULL, uid = NULL, %s WHERE calendar = ? AND id = ?"
+                   % ", ".join("google_%s = NULL" % field for field in FIELDS), (fresh, row["calendar"], row["id"]))
         add(db, google, db.execute("SELECT * FROM events WHERE id = ?", (fresh,)).fetchone())
-    elif theirs is None or (row["deleted"] and theirs["status"] == "cancelled"):
+        return
+    if theirs is None or (row["deleted"] and theirs["status"] == "cancelled"):
         forget(db, row)
-    elif from_stamp(theirs["updated"]) * 1000 > row["edited"]:
-        settle(db, row, theirs)
+        return
+
+    they_were_later = from_stamp(theirs["updated"]) * 1000 > row["edited"]
+    if row["deleted"] or theirs["status"] == "cancelled":
+        # one side deleted it, so there are no parts to choose between
+        if they_were_later:
+            settle(db, row, theirs)
+        else:
+            change(db, google, row, theirs["etag"], PARTS, revive=theirs["status"] == "cancelled")
+        return
+    if they_were_later:
+        now = from_google(theirs)
+        changed = [part for part in changed if not differs(part, now, before)]
+    if changed:
+        change(db, google, row, theirs["etag"], changed)
     else:
-        change(db, google, row, theirs["etag"], revive=theirs["status"] == "cancelled")
+        settle(db, row, theirs)
 
 
 def send_all(db, google):

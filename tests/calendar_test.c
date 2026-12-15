@@ -115,6 +115,32 @@ static void test_changing()
     calendar_free(&calendar);
 }
 
+static void test_changing_after_a_sync()
+{
+    sql("INSERT INTO events (calendar, id, title, place, all_day, start, end) VALUES ('primary', 's', 'before', 'here', 0, 5000, 6000)");
+    Calendar calendar = {0};
+    calendar_load(&calendar);
+    const CalendarEvent *event = find(&calendar, "before");
+    char id[64];
+
+    // a sync finishes while the form is open
+    sql("UPDATE events SET title = 'renamed' WHERE id = 's'");
+    EventFields fields = event->fields;
+    fields.start = 7000;
+    fields.end = 8000;
+    expect(calendar_change(event, &fields, id, sizeof(id)), "changing the time saves");
+    expect(count("SELECT count(*) FROM events WHERE id = 's' AND title = 'renamed' AND start = 7000 AND end = 8000 AND pending") == 1,
+           "and keeps a title that arrived in the meantime");
+
+    sql("UPDATE events SET start = 9000, end = 9500 WHERE id = 's'");
+    fields = event->fields;
+    fields.title = "mine";
+    expect(calendar_change(event, &fields, id, sizeof(id)), "changing the title saves");
+    expect(count("SELECT count(*) FROM events WHERE id = 's' AND title = 'mine' AND place = 'here' AND start = 9000") == 1,
+           "and keeps a time that arrived in the meantime");
+    calendar_free(&calendar);
+}
+
 static void test_colours()
 {
     for (int i = 0; i < THEME_COUNT * MODE_COUNT; i++) {
@@ -146,6 +172,7 @@ int main()
     expect(system(command) == 0, "the helper runs");
     test_reading();
     test_changing();
+    test_changing_after_a_sync();
     test_colours();
 
     snprintf(command, sizeof(command), "rm -r '%s'", folder);
