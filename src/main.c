@@ -7,10 +7,12 @@
 #include <unistd.h>
 
 #include "splash.h"
+#include "tui/input.h"
 #include "tui/screen.h"
 #include "tui/terminal.h"
 
 #define TICK_MS 1000 // upper limit
+#define PARTIAL_KEY_MS 25 // how long to wait for the rest of a key
 
 static volatile sig_atomic_t stop_requested = 0;
 static volatile sig_atomic_t resize_requested = 0;
@@ -74,6 +76,9 @@ int main() {
         return fail("Could not set up the terminal");
     }
 
+    char keys[64];
+    int held = 0; // bytes in keys not yet turned into events
+
     bool running = true;
     while (running && !stop_requested) {
         if (resize_requested) {
@@ -91,26 +96,50 @@ int main() {
             return fail("Could not draw to the terminal");
         }
 
+        const int timeout = held > 0 ? PARTIAL_KEY_MS : TICK_MS;
+
         struct pollfd input = { .fd = STDIN_FILENO, .events = POLLIN };
-        const int ready = poll(&input, 1, TICK_MS);
+        const int ready = poll(&input, 1, timeout);
         if (ready == -1) {
             if (errno == EINTR) {
                 continue; // interrupt, which we handle ourselves!
             }
             return fail("Could not wait for input");
         }
-        if (ready == 0) {
-            continue;
+        if (ready == 0 && held == 0) {
+            continue; // poll succeeded but no returned events :(
         }
 
-        char key;
-        const ssize_t count = read(STDIN_FILENO, &key, 1);
-        if (count == -1 && errno != EINTR) {
-            return fail("Could not read input");
+        if (ready > 0) {
+            const int count = (int)read(STDIN_FILENO, keys + held, sizeof(keys) - held);
+            if (count == -1) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                return fail("Could not read input");
+            }
+            if (count == 0) {
+                break; // end of file so terminal must be closed
+            }
+            held += count;
         }
-        if (count == 0 || (count == 1 && (key == 'q' || key == 3))) { // 3 is Ctrl-C
-            running = false;
+
+        int used = 0;
+        while (used < held) {
+            Event event;
+            const int input_size = input_parse(keys + used, held - used, ready > 0, &event);
+            if (input_size == 0) {
+                break; // wait for the rest of this key
+            }
+            used += input_size;
+
+            if ((event.type == EVENT_CHAR && event.ch == 'q') || (event.type == EVENT_CTRL && event.ch == 'c')) {
+                running = false;
+            }
         }
+
+        held -= used;
+        memmove(keys, keys + used, held);
     }
 
     terminal_stop();

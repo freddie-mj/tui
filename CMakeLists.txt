@@ -11,6 +11,8 @@ add_library(dashboard STATIC
         src/theme.h
         src/tui/glyphs.c
         src/tui/glyphs.h
+        src/tui/input.c
+        src/tui/input.h
         src/tui/paint.c
         src/tui/paint.h
         src/tui/screen.c
