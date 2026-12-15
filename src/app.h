@@ -3,6 +3,7 @@
 
 #include "header.h"
 #include "settings.h"
+#include "views/todo_view.h"
 #include "views/view.h"
 
 typedef enum {
@@ -16,6 +17,7 @@ typedef struct {
     View views[VIEW_COUNT];
     ViewId focused;
     bool fullscreen;
+    TodoState todo;
     Settings settings;
     Header header;
     bool pasting;
@@ -23,6 +25,7 @@ typedef struct {
 
 // The views point into app, so don't copy it afterwards.
 void app_init(App *app);
+void app_free(App *app);
 // Call before each app_paint. now_ms is a clock that never jumps, time is the time of day.
 void app_update(App *app, const Screen *scr, int64_t now_ms, time_t time);
 void app_paint(const App *app, const Screen *scr);

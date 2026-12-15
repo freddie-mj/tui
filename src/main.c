@@ -169,6 +169,7 @@ int main() {
     }
 
     terminal_stop();
+    app_free(&app);
     screen_free(&screen);
     return 0;
 }

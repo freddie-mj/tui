@@ -6,7 +6,6 @@
 #include "tui/paint.h"
 #include "views/calendar_view.h"
 #include "views/quote_view.h"
-#include "views/todo_view.h"
 
 // The header is the first thing to go when space is short.
 #define HEADER_MIN_ROWS 28
@@ -25,16 +24,23 @@ static bool pasted_text(const Event *event, Event *pasted);
 void app_init(App *app)
 {
     *app = (App){ .focused = VIEW_TODO, .settings = settings_load() };
+    todo_view_init(&app->todo);
     header_init(&app->header);
-    app->views[VIEW_TODO] = todo_view();
+    app->views[VIEW_TODO] = todo_view(&app->todo);
     app->views[VIEW_QUOTE] = quote_view();
     app->views[VIEW_CALENDAR] = calendar_view();
+}
+
+void app_free(App *app)
+{
+    todo_view_free(&app->todo);
 }
 
 void app_update(App *app, const Screen *scr, const int64_t now_ms, const time_t time)
 {
     const bool visible = !app->fullscreen && header_fits(scr);
     header_update(&app->header, theme_get(app->settings.theme), app->settings.mode, visible, now_ms, time);
+    todo_view_update(&app->todo, day_from_tm(&app->header.state.now), scr->rows);
 }
 
 int app_timeout(const App *app, const int64_t now_ms, const int limit)

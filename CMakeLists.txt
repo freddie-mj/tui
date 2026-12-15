@@ -8,6 +8,8 @@ add_link_options(-fsanitize=address,undefined)
 add_library(dashboard STATIC
         src/app.c
         src/app.h
+        src/date.c
+        src/date.h
         src/files.c
         src/files.h
         src/header.c
@@ -16,11 +18,15 @@ add_library(dashboard STATIC
         src/settings.h
         src/splash.c
         src/splash.h
+        src/text_field.c
+        src/text_field.h
         src/theme.c
         src/theme.h
         src/themes/afterglow.c
         src/themes/ephemeris.c
         src/themes/themes.h
+        src/todo.c
+        src/todo.h
         src/tui/glyphs.c
         src/tui/glyphs.h
         src/tui/input.c
@@ -35,6 +41,8 @@ add_library(dashboard STATIC
         src/views/calendar_view.h
         src/views/quote_view.c
         src/views/quote_view.h
+        src/views/rows.c
+        src/views/rows.h
         src/views/todo_view.c
         src/views/todo_view.h
         src/views/view.h)
