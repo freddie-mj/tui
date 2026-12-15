@@ -1,0 +1,31 @@
+# Builds
+cmake-build-*/
+build/
+__pycache__/
+*.pyc
+
+# Editor and system files. CLion also keeps database connections in .idea
+.idea/
+.vscode/
+.DS_Store
+
+# Sign-ins and personal data. The app keeps these in ~/.local/share/tui, so none should ever be here
+client_secret*.json
+google.json
+credentials*.json
+token*.json
+.env
+.env.*
+*.pem
+*.key
+*.db
+*.db-*
+*.sqlite*
+*.csv
+
+# Made by the scripts in design/
+design/grids/
+design/calendar.html
+design/dashboard-directions.html
+design/themes.html
+design/todo.html
