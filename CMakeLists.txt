@@ -6,6 +6,9 @@ add_compile_options(-Wall -Wextra -g -fsanitize=address,undefined)
 add_link_options(-fsanitize=address,undefined)
 
 add_library(dashboard STATIC
+        src/splash.c
+        src/splash.h
+        src/theme.h
         src/tui/glyphs.c
         src/tui/glyphs.h
         src/tui/paint.c

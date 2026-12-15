@@ -1,8 +1,7 @@
 #include <stdio.h>
 #include <unistd.h>
 
-#include "tui/glyphs.h"
-#include "tui/paint.h"
+#include "splash.h"
 #include "tui/screen.h"
 
 int main()
@@ -12,10 +11,7 @@ int main()
         perror("Could not allocate the screen");
         return 1;
     }
-    const uint32_t text = 0xF4E9FF, night = 0x0B1030;
-    const uint8_t plain = 0;
-    fill(&screen, screen_area(&screen), BLK_EMPTY, &text, &night, &plain);
-    stamp_centred(&screen, screen_area(&screen), "Hello!", 12, &text, nullptr, &plain);
+    startup(&screen);
 
     uint32_t fg = UINT32_MAX, bg = UINT32_MAX; // not real colours, so draw() always sends the first ones
     uint8_t attr = 0;
