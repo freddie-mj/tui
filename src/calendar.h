@@ -6,7 +6,8 @@
 static constexpr uint32_t NO_COLOUR = UINT32_MAX;
 
 #define CALENDAR_MAIN "primary" // the calendar that new events go in
-#define CALENDAR_ID_BYTES 33 // for the ids made here. Google's own can be longer
+#define CALENDAR_ID_BYTES 33 // for the ids made here
+#define CALENDAR_ANY_ID_BYTES 1100 // Google's own have at most 1024 characters
 
 // What can be edited. As in the database, start and end are Days if all_day, or else unix seconds,
 // and end is the first one after the event.
@@ -22,8 +23,8 @@ typedef struct {
     uint32_t colour; // the calendar's own, or NO_COLOUR
     bool editable;
     EventFields fields; // it owns the text
-    bool repeats; // one occurrence of a repeating event
-    bool waiting; // Google doesn't have the latest change yet
+    char *series; // the repeating event that this is one occurrence of, or ""
+    bool waiting; // Google doesn't have the latest change yet, to this or to all of its series
 
     // the same times, in local time
     Day first, last;
@@ -65,6 +66,9 @@ bool calendar_add(const EventFields *fields, char *id);
 // Writes only what differs from event, so anything else that a sync has brought in since it was loaded stays.
 // Adds it under a new id if it has gone in the meantime. id receives the one it ended up with.
 bool calendar_change(const CalendarEvent *event, const EventFields *fields, char *id, int id_space);
-bool calendar_delete(const CalendarEvent *event);
+// Changes every occurrence of a repeating event, again writing only what differs from event. Only the time of
+// day can change, not the date or whether it lasts all day.
+bool calendar_change_series(const CalendarEvent *event, const EventFields *fields);
+bool calendar_delete(const CalendarEvent *event); // just this occurrence, if it repeats
 
 #endif //CALENDAR_H

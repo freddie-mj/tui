@@ -14,6 +14,7 @@ where <waiting> is how many local changes Google doesn't have yet. It is partly 
 if some calendars couldn't be fetched. Anything else goes to stderr.
 
 To change an event, write it to the events table, described at EVENTS, and run `sync` again.
+To change every occurrence of a repeating event, use the series table, described at SERIES.
 """
 import base64
 import contextlib
@@ -24,6 +25,7 @@ import http.client
 import http.server
 import json
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -33,6 +35,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+import zoneinfo
 from pathlib import Path
 
 API = "https://www.googleapis.com/calendar/v3"
@@ -56,7 +59,7 @@ PRIMARY = "primary"
 # To delete one, set deleted = 1. Each time, also set pending = 1 and edited = now in milliseconds.
 # Never clear pending or touch etag or the google_ columns: this file does that once Google has the change.
 # Only do this in calendars that are writable.
-VERSION = 3
+VERSION = 4
 EVENTS = """
 CREATE TABLE events (
     calendar TEXT NOT NULL DEFAULT 'primary',
@@ -82,6 +85,25 @@ CREATE TABLE events (
 # What is compared and sent as one. A start means nothing without its end.
 PARTS = {"title": ("title",), "place": ("place",), "time": ("all_day", "start", "end")}
 FIELDS = [field for fields in PARTS.values() for field in fields]
+# To change every occurrence of a repeating event, write what should be different here, and set edited.
+# Leave the events themselves alone, but show them as this says. If one has a change of its own waiting
+# to the same part, put that part back to what Google has, as this replaces it. A change made to one
+# occurrence after that is sent after this, so it wins. The row goes once Google has the change.
+SERIES = """
+CREATE TABLE series (
+    calendar TEXT NOT NULL,
+    id TEXT NOT NULL,                  -- what events call series
+    title TEXT,                        -- null to leave it alone, as with place and start
+    place TEXT,
+    start INTEGER,                     -- when one occurrence should be, in unix seconds. The others go
+    end INTEGER,                       -- to the same time on their own days. Not for all-day events
+    google_title TEXT,                 -- what that occurrence has in the columns of events that are
+    google_place TEXT,                 -- called this, for each thing that is changing
+    google_start INTEGER,
+    google_end INTEGER,
+    edited INTEGER NOT NULL,
+    PRIMARY KEY (calendar, id)
+)"""
 CALENDARS = """
 CREATE TABLE calendars (
     id TEXT PRIMARY KEY,
@@ -166,6 +188,8 @@ def open_db():
         if version < 3:
             # what Google had before a change that is still waiting was never written down
             db.execute("UPDATE events SET %s WHERE NOT pending" % ", ".join("google_%s = %s" % (f, f) for f in FIELDS))
+        if version < 4:
+            db.execute(SERIES)
         if version < VERSION:
             db.execute("PRAGMA user_version = %d" % VERSION)
     return db
@@ -276,6 +300,15 @@ def from_stamp(text):
 
 def to_stamp(seconds):
     return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def from_short_stamp(text):
+    """As in repeat rules, and in the ids of occurrences."""
+    return int(datetime.datetime.strptime(text, "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc).timestamp())
+
+
+def to_short_stamp(seconds):
+    return to_stamp(seconds).replace("-", "").replace(":", "")
 
 
 EPOCH = datetime.date(1970, 1, 1)
@@ -411,24 +444,193 @@ def send(db, google, row):
         return
 
     they_were_later = from_stamp(theirs["updated"]) * 1000 > row["edited"]
-    if row["deleted"] or theirs["status"] == "cancelled":
-        # one side deleted it, so there are no parts to choose between
+    if theirs["status"] == "cancelled":
         if they_were_later:
             settle(db, row, theirs)
         else:
-            change(db, google, row, theirs["etag"], PARTS, revive=theirs["status"] == "cancelled")
+            change(db, google, row, theirs["etag"], PARTS, revive=True)
         return
-    if they_were_later:
-        now = from_google(theirs)
-        changed = [part for part in changed if not differs(part, now, before)]
+    # something we don't show may be all that is new, such as the time of a change to its whole series
+    they_changed = [part for part in PARTS if differs(part, from_google(theirs), before)] if they_were_later else []
+    if row["deleted"]:
+        if they_changed:
+            settle(db, row, theirs)
+        else:
+            change(db, google, row, theirs["etag"], changed)
+        return
+    changed = [part for part in changed if part not in they_changed]
     if changed:
         change(db, google, row, theirs["etag"], changed)
     else:
         settle(db, row, theirs)
 
 
+# ---- Sending changes to a whole series ----
+
+def clock(seconds, zone):
+    """What clocks there say, without a zone, so that a day later is always the same time of day."""
+    return datetime.datetime.fromtimestamp(seconds, zone).replace(tzinfo=None)
+
+
+def seconds_at(when, zone):
+    return int(when.replace(tzinfo=zone).timestamp())
+
+
+def zone_of(series):
+    name = series["start"].get("timeZone", "UTC")
+    try:
+        return zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        raise Refused(0, "don't know the time zone %r" % name) from None
+
+
+def keep_last(rule, zone, old, new):
+    """If a series ends at a set moment, that can fall between the old and new times on its last day.
+    Moves it so that the same days are still in the series."""
+    found = re.search(r"UNTIL=(\d{8}T\d{6}Z)", rule)
+    if not found:
+        return rule
+    until = from_short_stamp(found[1])
+    day = clock(until, zone).date()
+    before, after = (seconds_at(datetime.datetime.combine(day, time), zone) for time in (old, new))
+    if before <= until < after:
+        until = after
+    elif after <= until < before:
+        until = after - 1
+    return rule.replace(found[1], to_short_stamp(until))
+
+
+def series_time(edit, theirs):
+    """The start, end and repeat rule to send."""
+    zone = zone_of(theirs)
+    start, end, was = (clock(edit[name], zone) for name in ("start", "end", "google_start"))
+    if start.date() != was.date():
+        # the same day here, but not in the zone that the series repeats in
+        raise Refused(0, "that moves it to another day in %s" % zone.key)
+    first = clock(from_google_time(theirs["start"]), zone)
+    moved = datetime.datetime.combine(first.date(), start.time())
+    body = {name: {"dateTime": when.isoformat(), "timeZone": zone.key, "date": None}
+            for name, when in (("start", moved), ("end", moved + (end - start)))}
+    rules = [keep_last(rule, zone, first.time(), start.time()) for rule in theirs.get("recurrence", [])]
+    if rules != theirs.get("recurrence", []):
+        body["recurrence"] = rules
+    return body
+
+
+def time_of_day(start, end, zone):
+    start, end = clock(start, zone), clock(end, zone)
+    return start.time(), end - start
+
+
+def on_day_of(seconds, edit, zone):
+    """The start and end that edit gives to an occurrence on the same day as seconds."""
+    start, end = clock(edit["start"], zone), clock(edit["end"], zone)
+    new = datetime.datetime.combine(clock(seconds, zone).date(), start.time())
+    return seconds_at(new, zone), seconds_at(new + (end - start), zone)
+
+
+def settle_series(db, edit, parts, unsent, zone):
+    """Google has these parts of edit now, so the occurrences here should too. Doing that now rather than
+    waiting to fetch them means that a change to one of them can be sent next.
+    The series already had the unsent ones, so any occurrence that differs was changed on its own, and
+    has to be changed back on its own."""
+    with transaction(db):
+        for row in db.execute("SELECT * FROM events WHERE calendar = ? AND series = ?", (edit["calendar"], edit["id"])).fetchall():
+            before = as_google_had_it(row)
+            theirs, event_id = dict(before), row["id"]
+            for part in ("title", "place"):
+                if part in parts:
+                    theirs[part] = edit[part]
+            if "time" in parts and not before["all_day"]:
+                # Google names occurrences after when they would be if they hadn't been moved, and moves them back.
+                # What comes before that isn't always the id of the series, as one can be split off from another.
+                stamp = re.fullmatch(r"(.+_)(\d{8}T\d{6}Z)", event_id)
+                due = from_short_stamp(stamp[2]) if stamp else row["start"]
+                theirs["start"], theirs["end"] = on_day_of(due, edit, zone)
+                if stamp:
+                    event_id = stamp[1] + to_short_stamp(theirs["start"])
+            new = {"id": event_id}
+            if before["title"] is not None:  # otherwise we never knew what Google had
+                new.update({"google_" + field: value for field, value in theirs.items()})
+                for part, fields in PARTS.items():
+                    if not row["pending"] or not differs(part, row, before):
+                        new.update({field: theirs[field] for field in fields})
+                        if part in unsent and differs(part, theirs, before):
+                            new.update({"google_" + field: before[field] for field in fields})
+                            new.update(pending=1, edited=max(row["edited"], edit["edited"]))
+            db.execute("UPDATE OR REPLACE events SET %s WHERE calendar = :calendar AND id = :old" % ", ".join("%s = :%s" % (n, n) for n in new),
+                       {**new, "calendar": row["calendar"], "old": row["id"]})
+        finish_series(db, edit, parts, zone)
+
+
+def finish_series(db, edit, parts=(), zone=None):
+    """Forgets what has been dealt with, but not anything the app has changed since."""
+    where = " WHERE calendar = :calendar AND id = :id"
+    now = dict(db.execute("SELECT * FROM series" + where, dict(edit)).fetchone())
+    for part in ("title", "place"):
+        if now[part] == edit[part]:
+            now[part] = None
+        elif part in parts:
+            now["google_" + part] = edit[part]
+    if (now["start"], now["end"]) == (edit["start"], edit["end"]):
+        now["start"] = now["end"] = None
+    elif "time" in parts:
+        now["google_start"], now["google_end"] = on_day_of(now["google_start"], edit, zone)
+    if now["title"] is None and now["place"] is None and now["start"] is None:
+        db.execute("DELETE FROM series" + where, now)
+    else:
+        db.execute("UPDATE series SET %s" % ", ".join("%s = :%s" % (name, name) for name in now) + where, now)
+
+
+def send_series(db, google, edit):
+    path = path_to(edit["calendar"], edit["id"])
+    try:
+        theirs = google.call("GET", path)
+    except Refused as error:
+        if error.status not in (404, 410):
+            raise
+        theirs = None
+    if theirs is None or theirs["status"] == "cancelled":
+        with transaction(db):  # there is no series left to change
+            finish_series(db, edit)
+        return
+
+    they_were_later = from_stamp(theirs["updated"]) * 1000 > edit["edited"]
+    body, parts, unsent = {}, [], []
+    for part, name in (("title", "summary"), ("place", "location")):
+        now = theirs.get(name, "")
+        if edit[part] is None or (they_were_later and now not in (edit[part], edit["google_" + part])):
+            continue
+        parts.append(part)
+        if now != edit[part]:
+            body[name] = edit[part]
+        elif not they_were_later:  # if they were, it was probably an earlier run that stopped before hearing back
+            unsent.append(part)
+    zone = None
+    if edit["start"] is not None and "dateTime" in theirs["start"]:
+        zone = zone_of(theirs)
+        now = time_of_day(from_google_time(theirs["start"]), from_google_time(theirs["end"]), zone)
+        was, mine = (time_of_day(edit[a], edit[b], zone) for a, b in (("google_start", "google_end"), ("start", "end")))
+        if not they_were_later or now in (was, mine):
+            parts.append("time")
+            if now != mine:
+                body.update(series_time(edit, theirs))
+            elif not they_were_later:
+                unsent.append("time")
+    if body:
+        google.call("PATCH", path, body=body, etag=theirs["etag"])
+    settle_series(db, edit, parts, unsent, zone)
+
+
 def send_all(db, google):
-    for row in db.execute("SELECT * FROM events WHERE pending").fetchall():
+    for edit in db.execute("SELECT * FROM series").fetchall():
+        try:
+            send_series(db, google, edit)
+        except Refused as error:
+            print("Google refused a change to all of %r: %s" % (edit["title"] or edit["google_title"] or edit["id"], error), file=sys.stderr)
+    # A change to one occurrence waits for the series, which would overwrite it
+    for row in db.execute("SELECT * FROM events e WHERE pending AND NOT EXISTS"
+                          " (SELECT 1 FROM series s WHERE s.calendar = e.calendar AND s.id = e.series)").fetchall():
         try:
             send(db, google, row)
         except Refused as error:  # one that Google won't take shouldn't hold up the others
@@ -468,7 +670,8 @@ def drop_unshown(db):
     """Clears out calendars that aren't shown any more, except for changes that still have to be sent."""
     with transaction(db):
         db.execute("DELETE FROM events WHERE NOT pending"
-                   " AND calendar NOT IN (SELECT id FROM calendars WHERE shown)")
+                   " AND calendar NOT IN (SELECT id FROM calendars WHERE shown)"
+                   " AND (series IS NULL OR (calendar, series) NOT IN (SELECT calendar, id FROM series))")
         db.execute("UPDATE calendars SET token = NULL, fetched_all = NULL WHERE NOT shown")
 
 
@@ -545,7 +748,7 @@ def sync():
         except Exception:
             state = "failed"
             traceback.print_exc()
-        waiting = db.execute("SELECT count(*) FROM events WHERE pending").fetchone()[0]
+        waiting = db.execute("SELECT (SELECT count(*) FROM events WHERE pending) + (SELECT count(*) FROM series)").fetchone()[0]
         db.close()
     return "%s %d %d" % (state, when, waiting)
 

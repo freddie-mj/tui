@@ -272,10 +272,19 @@ void agenda_move_months(CalendarState *state, const int step)
 
 // ---- Loading ----
 
+// Whether an id could be that of an occurrence in the same series. Their ids end in _ and a time, so they all change
+// when the time of the series does.
+static bool same_series(const CalendarEvent *event, const char *id)
+{
+    const char *one = strrchr(event->id, '_'), *two = strrchr(id, '_');
+    return event->series[0] != '\0' && one != nullptr && two != nullptr
+        && one - event->id == two - id && strncmp(event->id, id, two - id) == 0;
+}
+
 // Finds an event again after loading. If it is on several days, the one nearest to day.
 static int find_event(const Calendar *calendar, const char *in, const char *id, const Day day)
 {
-    int found = -1;
+    int found = -1, renamed = -1;
     for (int i = 0; i < calendar->count; i++) {
         const Occurrence *place = &calendar->occurrences[i];
         const CalendarEvent *event = &calendar->events[place->event];
@@ -283,8 +292,11 @@ static int find_event(const Calendar *calendar, const char *in, const char *id, 
             && (found == -1 || abs(place->day - day) < abs(calendar->occurrences[found].day - day))) {
             found = i;
         }
+        if (place->day == day && strcmp(event->calendar, in) == 0 && same_series(event, id)) {
+            renamed = i;
+        }
     }
-    return found;
+    return found != -1 ? found : renamed;
 }
 
 void agenda_reload(CalendarState *state, const char *in, const char *id)

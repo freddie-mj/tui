@@ -34,6 +34,8 @@ typedef struct {
 
     TextField fields[FIELD_COUNT], original[FIELD_COUNT]; // as they are, and as the form opened
     CalendarField field; // the one being typed in
+    bool whole_series; // the form is for every occurrence of the selected event
+    bool warning; // asking before the time of them all changes
     bool unsaved; // the last change couldn't be written
 } CalendarState;
 

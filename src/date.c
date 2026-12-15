@@ -69,6 +69,14 @@ struct tm day_to_tm(const Day day)
     return (struct tm){ .tm_year = date.year - 1900, .tm_mon = date.month - 1, .tm_mday = date.day, .tm_wday = weekday(day), .tm_isdst = -1 };
 }
 
+int64_t day_at(const Day day, const int minute)
+{
+    struct tm date = day_to_tm(day);
+    date.tm_min = minute; // mktime sorts out anything past the end of an hour or a day
+    date.tm_isdst = -1;
+    return mktime(&date);
+}
+
 Day day_clamp(const Day day)
 {
     const Day first = day_from_civil((Civil){ YEAR_MIN, 1, 1 }), last = day_from_civil((Civil){ YEAR_MAX, 12, 31 });

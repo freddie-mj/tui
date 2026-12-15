@@ -221,7 +221,16 @@ In the month, today is a `gold` block and the selected day has the `select` back
 
 The form is four rows: title (43 cells), date (12), time (12) and place (43). A new event starts with the selected day's date. Time can be `14:00` (one hour), `14-15:30`, or blank for all day. An end before the start can't be read as a time, and `24:00` is midnight at the end of the day. While editing, a time you don't touch is kept exactly, even if it runs past midnight or over several days. Changing only the date moves the whole event and keeps its length.
 
-For a repeating event, editing and deleting change only the selected occurrence. The key line says so before deleting.
+For a repeating event, `e` and `Enter` first ask in the key line: `o` for just this one, `a` for all of them. `Esc` cancels. Deleting only ever removes the selected occurrence, and the key line says so.
+
+With `a`, the same form changes the title, place and time of every occurrence, past ones included. The date row says `every occurrence` and can't be typed in. Nor can the time of an all-day event, and a timed one can't be made all day. Changing those means changing how it repeats, which is left to Google Calendar, along with "this and following".
+
+| Changing all of them | What happens to ones changed on their own |
+|---|---|
+| Title or place | it replaces theirs, but those that were moved or deleted stay that way |
+| Time | Google puts back any that were moved or deleted, so `Enter` asks first: `y` changes them all, `n` goes back to the form |
+
+The change shows on every occurrence straight away, each with a `*` until Google has it, though it counts as one change waiting. A change made to one occurrence afterwards is sent after it, and is kept. The time of day stays the same when the clocks change, in the time zone the event was made in. If a new time would fall on another day in that zone, it can't be sent, and waits until you pick another.
 
 | State | Look |
 |---|---|
@@ -233,7 +242,7 @@ For a repeating event, editing and deleting change only the selected occurrence.
 | Sign-in expired | `sign in needed` in the top edge; run `python3 sync/calendar_sync.py login` |
 | Can't be saved | `couldn't save that` in the top edge, and the form stays open |
 
-Changes are saved to the local database first, then sent to Google straight away. The app also syncs every 5 minutes, to pick up changes made elsewhere. Only what you changed is sent, so a new title in Google and a new time here are both kept. If the same thing changed in both places, the later change wins. Title, place and time count separately, but a start and its end go together. Nothing on screen is reloaded while a form or a delete question is open.
+Changes are saved to the local database first, then sent to Google straight away. The app also syncs every 5 minutes, to pick up changes made elsewhere. Only what you changed is sent, so a new title in Google and a new time here are both kept. If the same thing changed in both places, the later change wins. Title, place and time count separately, but a start and its end go together. The same goes for a change to a whole series, unless the series has been deleted in Google: then the change is dropped. Nothing on screen is reloaded while a form or a delete question is open.
 
 On the dashboard, finished events are the first to go if today doesn't fit, and `2 more` counts what is cut from the end. Below 94 columns the panel loses its month, and below 60 the days after today.
 

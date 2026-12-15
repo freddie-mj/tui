@@ -13,6 +13,8 @@ static constexpr Day NO_DAY = INT32_MIN;
 
 Day day_from_tm(const struct tm *date);
 struct tm day_to_tm(Day day); // midnight at its start, with the weekday filled in
+// When the clock here says that many minutes past midnight, in unix seconds. More than a day runs into the next.
+int64_t day_at(Day day, int minute);
 
 // The same day of another month, or the last one if that month is shorter.
 Day day_add_months(Day day, int months);

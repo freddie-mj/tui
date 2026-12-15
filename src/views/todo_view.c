@@ -310,6 +310,8 @@ static bool handle(void *data, const Event *event)
                 state->mode = LIST_BROWSING;
             }
             break;
+        case LIST_CHOOSING: // nothing here repeats
+            break;
     }
     if (used) {
         refresh(state); // the next event may come before the next paint
@@ -517,6 +519,8 @@ static void paint_keys(const Rows *rows, const TodoState *state)
             break;
         case LIST_CONFIRMING:
             rows_keys(rows, CONFIRM, 2);
+            break;
+        case LIST_CHOOSING:
             break;
     }
 }

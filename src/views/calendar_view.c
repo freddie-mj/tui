@@ -85,6 +85,27 @@ static void delete_selected(CalendarState *state)
     calendar_sync_again(state->sync);
 }
 
+static void edit_selected(CalendarState *state)
+{
+    if (!agenda_can_edit(state)) {
+        return;
+    }
+    if (agenda_event(state, state->selected)->series[0] != '\0') {
+        state->mode = LIST_CHOOSING;
+    } else {
+        calendar_form_open(state, LIST_EDITING, false);
+    }
+}
+
+static void choose(CalendarState *state, const Event *event)
+{
+    if (event->type == EVENT_ESCAPE) {
+        state->mode = LIST_BROWSING;
+    } else if (event->type == EVENT_CHAR && (event->ch == 'o' || event->ch == 'a')) {
+        calendar_form_open(state, LIST_EDITING, event->ch == 'a');
+    }
+}
+
 static bool browse(CalendarState *state, const Event *event)
 {
     switch (event->type) {
@@ -107,9 +128,7 @@ static bool browse(CalendarState *state, const Event *event)
             agenda_move_months(state, 1);
             return true;
         case EVENT_ENTER:
-            if (agenda_can_edit(state)) {
-                calendar_form_open(state, LIST_EDITING);
-            }
+            edit_selected(state);
             return true;
         case EVENT_CHAR:
             break;
@@ -121,13 +140,13 @@ static bool browse(CalendarState *state, const Event *event)
             agenda_select_now(state);
             return true;
         case 'a':
-            calendar_form_open(state, LIST_ADDING);
+            calendar_form_open(state, LIST_ADDING, false);
             return true;
         case 'e':
+            edit_selected(state);
+            return true;
         case 'd':
-            if (agenda_can_edit(state) && event->ch == 'e') {
-                calendar_form_open(state, LIST_EDITING);
-            } else if (agenda_can_edit(state)) {
+            if (agenda_can_edit(state)) {
                 state->mode = LIST_CONFIRMING;
             }
             return true;
@@ -157,6 +176,9 @@ static bool handle(void *data, const Event *event)
             } else if (rows_answer(event) == ANSWER_NO) {
                 state->mode = LIST_BROWSING;
             }
+            break;
+        case LIST_CHOOSING:
+            choose(state, event);
             break;
     }
     if (used) {
@@ -216,7 +238,7 @@ static void note(const void *data, char *out, const int space)
 static const char *escape_does(const void *data)
 {
     const CalendarState *state = data;
-    return rows_escape_does(state->mode);
+    return state->warning ? "go back" : rows_escape_does(state->mode);
 }
 
 static void paint_heading(const Rows *rows, const CalendarState *state, const int row, const Day day)
@@ -253,7 +275,7 @@ static void paint_event(const Rows *rows, const CalendarState *state, const int 
         rows_confirm(rows, row, start, DETAIL_COL, agenda_title(event));
         return;
     }
-    const bool selected = here && state->mode == LIST_BROWSING;
+    const bool selected = here && (state->mode == LIST_BROWSING || state->mode == LIST_CHOOSING);
     if (selected) {
         rows_select(rows, row);
     }
@@ -275,6 +297,9 @@ static void paint_keys(const Rows *rows, const CalendarState *state)
 {
     static const KeyHint BROWSE[] = { { "↑↓", "move" }, { "←→", "day" }, { "g", "today" }, { "a", "add" }, { "e", "edit" }, { "d", "delete" } };
     static const KeyHint TYPE[] = { { "Tab", "next field" }, { "Enter", "save" }, { "", "14:00, 14-15:30, or blank" } };
+    static const KeyHint TYPE_ALL[] = { { "Tab", "next field" }, { "Enter", "save" }, { "", "14:00 or 14-15:30" } };
+    static const KeyHint CHOOSE[] = { { "o", "just this one" }, { "a", "all of them" }, { "", "this event repeats" } };
+    static const KeyHint WARN[] = { { "y", "change all" }, { "n", "go back" } };
     static const KeyHint CONFIRM[] = { { "y", "delete, here and in Google" }, { "n", "keep" } };
     static const KeyHint CONFIRM_ONE[] = { { "y", "delete just this one, here and in Google" }, { "n", "keep" } };
     switch (state->mode) {
@@ -290,10 +315,18 @@ static void paint_keys(const Rows *rows, const CalendarState *state)
             break;
         case LIST_ADDING:
         case LIST_EDITING:
-            rows_keys(rows, TYPE, state->field == FIELD_TIME ? 3 : 2);
+            if (state->warning) {
+                const int col = rows_keys(rows, WARN, 2);
+                rows_put(rows, rows->area.rows - 2, col, rows->width - col, "Moved or deleted ones will be put back", rows->colours->rose, false, false);
+            } else {
+                rows_keys(rows, state->whole_series ? TYPE_ALL : TYPE, state->field == FIELD_TIME ? 3 : 2);
+            }
             break;
         case LIST_CONFIRMING:
-            rows_keys(rows, agenda_event(state, state->selected)->repeats ? CONFIRM_ONE : CONFIRM, 2);
+            rows_keys(rows, agenda_event(state, state->selected)->series[0] != '\0' ? CONFIRM_ONE : CONFIRM, 2);
+            break;
+        case LIST_CHOOSING:
+            rows_keys(rows, CHOOSE, 3);
             break;
     }
 }

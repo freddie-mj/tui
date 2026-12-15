@@ -11,6 +11,7 @@ import time
 import unittest
 import urllib.parse
 import urllib.request
+import zoneinfo
 from unittest import mock
 
 import calendar_sync as cs
@@ -47,11 +48,43 @@ class FakeGoogle(http.server.ThreadingHTTPServer):
                  "end": {"dateTime": "2026-12-16T11:00:00Z"}, **events.get(event_id, {}), **fields}
         for end in ("start", "end"):
             event[end] = {k: v for k, v in event[end].items() if v is not None}
+            if "timeZone" in event[end]:  # the real one always answers with an offset
+                when = datetime.datetime.fromisoformat(event[end]["dateTime"])
+                if when.tzinfo is None:
+                    event[end]["dateTime"] = when.replace(tzinfo=zoneinfo.ZoneInfo(event[end]["timeZone"])).isoformat()
         changes.append(event_id)
         event["etag"] = '"%d"' % len(changes)
         event["updated"] = cs.to_stamp(updated if updated is not None else time.time() + 1)
         events[event_id] = event
+        if "recurrence" in event and calendar == "primary":
+            self.repeat(event, fields)
         return event
+
+    def repeat(self, series, changed):
+        """Does what the real one was seen to do in December 2026: a new title or place replaces those of every
+        occurrence, and a new time gives them all new ids and undoes any moves and deletions."""
+        zone = zoneinfo.ZoneInfo(series["start"]["timeZone"])
+        start, end = (datetime.datetime.fromisoformat(series[e]["dateTime"]).replace(tzinfo=None) for e in ("start", "end"))
+        old = {i: e for i, e in self.events.items() if e.get("recurringEventId") == series["id"]}
+        ids = set()
+        for week in range(series["weeks"]):
+            times = [(when + datetime.timedelta(weeks=week)).replace(tzinfo=zone) for when in (start, end)]
+            event_id = series["id"].split("_R")[0] + "_" + cs.to_short_stamp(times[0].timestamp())
+            ids.add(event_id)
+            fresh = event_id not in old or "start" in changed
+            fields = {"iCalUID": series["iCalUID"], "recurringEventId": series["id"]}
+            fields.update({name: series.get(name, "") for name in ("summary", "location") if fresh or name in changed})
+            if fresh:
+                fields["status"] = "confirmed"
+                fields.update({e: {"dateTime": when.isoformat(), "timeZone": zone.key} for e, when in zip(("start", "end"), times)})
+            self.put(event_id, **fields)
+        for event_id in old.keys() - ids:
+            self.put(event_id, status="cancelled")
+
+    def put_series(self, weeks=4, start="2027-03-16T10:00:00", end="2027-03-16T11:00:00", zone="Europe/London", series="s", **fields):
+        """Weekly, and by default the clocks change before the third."""
+        self.put(series, **{"weeks": weeks, "recurrence": ["RRULE:FREQ=WEEKLY;COUNT=%d" % weeks], "summary": "old", "location": "",
+                         "start": {"dateTime": start, "timeZone": zone}, "end": {"dateTime": end, "timeZone": zone}, **fields})
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -136,9 +169,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             since = int(query["syncToken"])
             if since < google.oldest_token:
                 return self.refuse(410, "fullSyncRequired")
-            items = [events[i] for i in dict.fromkeys(changes[since:])]
+            items = [events[i] for i in dict.fromkeys(changes[since:]) if "recurrence" not in events[i]]
         else:
-            items = [e for e in events.values() if e["status"] != "cancelled"
+            items = [e for e in events.values() if e["status"] != "cancelled" and "recurrence" not in e
                      and e["start"].get("dateTime", "0") < query["timeMax"]]
         at = int(query.get("pageToken", 0))
         page = {"items": items[at:at + google.page_size]}
@@ -406,6 +439,193 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.titles(), ["mine"])
         self.assertEqual([e["summary"] for e in self.google.events.values()], ["mine"])
 
+    # ---- Whole series ----
+
+    OLD = ["s_20270316T100000Z", "s_20270323T100000Z", "s_20270330T090000Z", "s_20270406T090000Z"]
+    NEW = ["s_20270316T140000Z", "s_20270323T140000Z", "s_20270330T130000Z", "s_20270406T130000Z"]
+
+    def start_series(self, **fields):
+        self.google.put_series(**fields)
+        self.sync()
+        self.google.calls.clear()
+
+    def edit_series(self, when=None, at=None, occurrence=OLD[0], **fields):
+        """As the app does, with at for new times of day in London, as hours."""
+        with contextlib.closing(cs.open_db()) as db:  # not self.db, as this may be called from another thread
+            row = db.execute("SELECT * FROM events WHERE id = ?", (occurrence,)).fetchone()
+        if at:
+            midnight = datetime.datetime.fromtimestamp(row["google_start"], zoneinfo.ZoneInfo("Europe/London")).replace(hour=0, minute=0)
+            fields["start"], fields["end"] = (int((midnight + datetime.timedelta(hours=hour)).timestamp()) for hour in at)
+        fields.update({"google_" + name: row["google_" + name] for name in list(fields)})
+        fields.update(calendar="primary", id=row["series"], edited=int((when or time.time()) * 1000))
+        with contextlib.closing(cs.open_db()) as db:
+            db.execute("INSERT INTO series (%s) VALUES (%s) ON CONFLICT DO UPDATE SET %s" % (
+                ", ".join(fields), ", ".join(":" + name for name in fields), ", ".join("%s = :%s" % (n, n) for n in fields)), fields)
+
+    def clocks(self):
+        zone = zoneinfo.ZoneInfo("Europe/London")
+        return [datetime.datetime.fromtimestamp(r["start"], zone).strftime("%d %H:%M") + datetime.datetime.fromtimestamp(r["end"], zone).strftime("-%H:%M")
+                for r in sorted(self.rows().values(), key=lambda r: r["start"])]
+
+    def sent(self):
+        return [(event_id, body) for method, event_id, body in self.google.calls if method not in ("GET", "TOKEN")]
+
+    def test_series_title_and_place(self):
+        self.start_series()
+        self.edit_series(title="new", place="there")
+        self.sync()
+        self.assertEqual(self.sent(), [("s", {"summary": "new", "location": "there"})])
+        self.assertEqual({(r["title"], r["place"], r["google_title"]) for r in self.rows().values()}, {("new", "there", "new")})
+
+    def test_series_time_is_the_same_after_the_clocks_change(self):
+        self.start_series()
+        for occurrence, hours, ids in ((self.OLD[0], (14, 15.5), self.NEW), (self.NEW[3], (10, 11), self.OLD)):
+            with self.subTest(hours):
+                self.edit_series(occurrence=occurrence, at=hours)  # from either side of the change
+                self.sync()
+                times = "%02d:00-%02d:%02d" % (hours[0], int(hours[1]), hours[1] % 1 * 60)
+                self.assertEqual(self.clocks(), [day + " " + times for day in ("16", "23", "30", "06")])
+                self.assertEqual(sorted(self.rows()), ids)
+                self.assertEqual(self.google.events["s"]["start"], {"dateTime": "2027-03-16T%d:00:00+00:00" % hours[0], "timeZone": "Europe/London"})
+
+    def test_series_time_keeps_its_own_zone(self):
+        self.start_series(start="2027-03-09T10:00:00", end="2027-03-09T11:00:00", zone="America/New_York")  # they change on the 14th
+        first = min(self.rows())
+        self.edit_series(occurrence=first, at=(17, 18))  # from 15:00
+        self.sync()
+        self.assertEqual(self.google.events["s"]["start"], {"dateTime": "2027-03-09T12:00:00-05:00", "timeZone": "America/New_York"})
+        self.assertEqual(self.clocks(), ["09 17:00-18:00", "16 16:00-17:00", "23 16:00-17:00", "30 17:00-18:00"])
+
+    def test_series_time_that_is_another_day_in_its_zone_waits(self):
+        self.start_series(start="2027-03-09T20:30:00", end="2027-03-09T21:30:00", zone="America/New_York")  # 01:30 the next day
+        self.edit_series(occurrence=min(self.rows()), at=(9, 10))
+        self.sync(waiting=1)
+        self.assertEqual(self.sent(), [])
+
+    def test_series_past_midnight(self):
+        self.start_series()
+        self.edit_series(at=(23, 25))
+        self.sync()
+        self.assertEqual(self.google.events["s"]["end"]["dateTime"], "2027-03-17T01:00:00+00:00")
+        self.assertEqual(self.clocks()[2], "30 23:00-01:00")
+
+    def test_series_keeps_its_last_day(self):
+        ten, nine, two = datetime.time(10), datetime.time(9), datetime.time(14)
+        zone = zoneinfo.ZoneInfo("Europe/London")
+        for until, old, new, want in (("20270406T090000Z", ten, two, "20270406T130000Z"),   # ends with the last one
+                                      ("20270406T085959Z", ten, nine, "20270406T075959Z"),  # ends just before the next
+                                      ("20270406T225959Z", ten, two, "20270406T225959Z"),   # ends with the day
+                                      ("20270406T090000Z", ten, nine, "20270406T090000Z")):
+            with self.subTest(until=until, new=new):
+                self.assertEqual(cs.keep_last("RRULE:FREQ=WEEKLY;UNTIL=%s;BYDAY=TU" % until, zone, old, new),
+                                 "RRULE:FREQ=WEEKLY;UNTIL=%s;BYDAY=TU" % want)
+        self.start_series(recurrence=["RRULE:FREQ=WEEKLY;UNTIL=20270406T090000Z"])
+        self.edit_series(at=(14, 15))
+        self.sync()
+        self.assertEqual(self.google.events["s"]["recurrence"], ["RRULE:FREQ=WEEKLY;UNTIL=20270406T130000Z"])
+
+    def test_series_changed_offline_then_one_of_it(self):
+        self.start_series()
+        self.edit_series(title="all", at=(14, 15))
+        self.edit(self.OLD[1], title="one")
+        self.edit(self.OLD[2], deleted=1)
+        self.google.broken = (503, "backendError")
+        self.sync("offline", 3)
+        self.google.broken = None
+        self.sync()
+        rows = self.rows()
+        self.assertEqual({i: r["title"] for i, r in rows.items()}, {self.NEW[0]: "all", self.NEW[1]: "one", self.NEW[3]: "all"})
+        self.assertEqual(self.clocks(), ["16 14:00-15:00", "23 14:00-15:00", "06 14:00-15:00"])
+        self.assertEqual(self.google.events[self.NEW[2]]["status"], "cancelled")
+        self.assertEqual(self.google.events[self.NEW[1]]["summary"], "one")
+
+    def test_putting_one_back_by_changing_all(self):
+        self.google.put_series(updated=time.time() - 60)
+        moved = {"start": {"dateTime": "2027-03-24T12:00:00Z"}, "end": {"dateTime": "2027-03-24T13:00:00Z"}}
+        self.google.put(self.OLD[1], summary="odd", updated=time.time() - 60, **moved)
+        self.sync()
+        self.google.calls.clear()
+        self.edit_series(occurrence=self.OLD[1], title="old", at=(10, 11))  # as the series already is
+        self.sync()
+        self.assertEqual([event_id for event_id, _ in self.sent()], [self.OLD[1]])
+        event = self.google.events[self.OLD[1]]
+        self.assertEqual((event["summary"], cs.from_google_time(event["start"])), ("old", cs.from_short_stamp("20270323T100000Z")))
+        self.assertEqual(self.clocks(), ["16 10:00-11:00", "23 10:00-11:00", "30 10:00-11:00", "06 10:00-11:00"])
+
+    def test_series_split_from_another(self):
+        self.start_series(series="s_R20270316T100000")  # its occurrences are still named after the first one
+        self.assertEqual(sorted(self.rows()), self.OLD)
+        self.edit_series(at=(14, 15))
+        self.edit(self.OLD[1], title="one")
+        self.sync()
+        self.assertEqual((sorted(self.rows()), self.titles()), (self.NEW, ["old", "old", "old", "one"]))
+        self.assertEqual(self.google.events[self.NEW[1]]["summary"], "one")
+
+    def test_one_of_a_series_waits_for_the_rest(self):
+        self.start_series()
+        self.google.refuse.add("all")
+        self.edit_series(title="all")
+        self.edit(self.OLD[1], title="one")
+        self.sync(waiting=2)
+        self.assertEqual([event_id for event_id, _ in self.sent()], ["s"])
+        self.google.refuse.clear()
+        self.sync()
+        self.assertEqual(self.titles(), ["all", "all", "all", "one"])
+
+    def test_series_changed_on_both_sides(self):
+        for after, title in ((-60, "mine"), (60, "theirs")):
+            with self.subTest(title):
+                self.google.put_series(location="")
+                self.sync()
+                now = time.time()
+                self.edit_series(when=now, title="mine", at=(14, 15))
+                self.google.put("s", updated=now + after, summary="theirs", location="their place")
+                self.sync()
+                # the time only changed here and the place only there, so both are kept
+                self.assertEqual({(r["title"], r["place"]) for r in self.rows().values()}, {(title, "their place")})
+                self.assertEqual(self.clocks()[3], "06 14:00-15:00")
+                self.edit_series(occurrence=self.NEW[0], at=(10, 11))
+                self.sync()
+
+    def test_later_series_time_in_google_wins(self):
+        self.start_series()
+        now = time.time()
+        self.edit_series(when=now, title="mine", at=(14, 15))
+        london = {"timeZone": "Europe/London"}
+        self.google.put("s", updated=now + 60, start={"dateTime": "2027-03-16T09:00:00", **london}, end={"dateTime": "2027-03-16T10:00:00", **london})
+        self.sync()
+        self.assertEqual(self.clocks(), ["16 09:00-10:00", "23 09:00-10:00", "30 09:00-10:00", "06 09:00-10:00"])
+        self.assertEqual(set(self.titles()), {"mine"})
+
+    def test_lost_reply_to_a_series(self):
+        self.start_series()
+        self.edit_series(title="mine", at=(14, 15))
+        self.google.drop_reply_to = "PATCH"
+        self.sync("offline", 1)
+        self.google.drop_reply_to = None
+        self.google.calls.clear()
+        self.sync()
+        self.assertEqual(self.sent(), [])
+        self.assertEqual((sorted(self.rows()), set(self.titles())), (self.NEW, {"mine"}))
+
+    def test_series_changed_again_while_sending(self):
+        self.start_series()
+        self.edit_series(title="first", place="there", at=(14, 15))
+        self.google.before_reply = lambda: self.edit_series(when=time.time() - 60, title="second", at=(16, 17))
+        self.sync(waiting=1)
+        self.google.calls.clear()
+        self.sync()
+        self.assertEqual([set(body) for _, body in self.sent()], [{"summary", "start", "end"}])
+        self.assertEqual({(r["title"], r["place"]) for r in self.rows().values()}, {("second", "there")})
+        self.assertEqual(self.clocks()[3], "06 16:00-17:00")
+
+    def test_series_deleted_in_google(self):
+        self.start_series()
+        self.edit_series(title="mine")
+        self.google.put("s", status="cancelled", weeks=0)
+        self.sync()
+        self.assertEqual((self.rows(), self.sent()), ({}, []))
+
     # ---- Several calendars ----
 
     def test_shows_what_is_ticked(self):
@@ -488,7 +708,7 @@ class SyncTest(unittest.TestCase):
         self.google.put("e", summary="old")
         self.google.put("f", summary="other")
         self.db.executescript("""
-            DROP TABLE events; DROP TABLE calendars; PRAGMA user_version = 0;
+            DROP TABLE events; DROP TABLE calendars; DROP TABLE series; PRAGMA user_version = 0;
             CREATE TABLE events (id TEXT PRIMARY KEY, title TEXT NOT NULL, place TEXT NOT NULL DEFAULT '',
                 all_day INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, series TEXT, etag TEXT,
                 pending INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, edited INTEGER NOT NULL DEFAULT 0);
@@ -507,6 +727,7 @@ class SyncTest(unittest.TestCase):
         self.edit("e", title="mine")
         for field in cs.FIELDS:
             self.db.execute("ALTER TABLE events DROP COLUMN google_" + field)
+        self.db.execute("DROP TABLE series")
         self.db.execute("PRAGMA user_version = 2")
         cs.open_db().close()
         rows = self.rows()

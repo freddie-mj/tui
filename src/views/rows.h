@@ -5,8 +5,9 @@
 #include "theme.h"
 
 // What every fullscreen list shares: where its rows go, and how selecting, editing and confirming look.
+// LIST_CHOOSING asks whether to edit one occurrence of something or all of them.
 
-typedef enum { LIST_BROWSING, LIST_ADDING, LIST_EDITING, LIST_CONFIRMING } ListMode;
+typedef enum { LIST_BROWSING, LIST_ADDING, LIST_EDITING, LIST_CONFIRMING, LIST_CHOOSING } ListMode;
 typedef enum { NO_ANSWER, ANSWER_YES, ANSWER_NO } Answer;
 
 bool rows_has_form(ListMode mode);
