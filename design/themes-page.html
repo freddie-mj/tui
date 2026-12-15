@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Dashboard themes</title>
+<meta name="viewport" content="width=device-width">
+<style>
+*{box-sizing:border-box;min-width:0}
+body{--bg:#0E0D1C;--ink:#E9E2F0;--key:#F0C274;margin:0;font:16px/1.55 -apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg)}
+body.afterglow-light{--bg:#E4DBE8;--ink:#2D2644;--key:#8A5600}body.ephemeris-dark{--bg:#121015;--ink:#EAE3E6;--key:#EDBF78}body.ephemeris-light{--bg:#DAD0CD;--ink:#332A36;--key:#8A5400}
+main{max-width:932px;margin:auto;padding:32px 16px 64px}
+h1{font-size:34px;line-height:1.1;margin:0 0 10px}h2{font-size:24px;line-height:1.15;margin:44px 0 8px}h3{font-size:16px;margin:0 0 8px}p{max-width:68ch;margin:0 0 16px}
+.scroll{overflow-x:auto}
+.grid{font:14.95px/18px Menlo,"DejaVu Sans Mono",Consolas,monospace;font-variant-ligatures:none;white-space:pre;display:grid;width:max-content}
+.grid span{width:9px;height:18px;overflow:hidden}
+#live{outline-offset:3px}#live:focus-visible{outline:2px solid var(--key)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+button{font:inherit;font-size:14px;min-height:44px;padding:0 14px;border:1px solid currentColor;border-radius:6px;background:none;color:inherit;cursor:pointer}
+button:focus-visible{outline:3px solid var(--key);outline-offset:2px}kbd{font:700 13px Menlo,monospace;color:var(--key)}
+h3{margin:22px 0 8px}small{font-size:13px;opacity:.8}
+.list{display:flex;flex-wrap:wrap;gap:8px}.list button,.list span{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;padding:6px 14px;min-height:52px;text-align:left;line-height:1.3}.list span{border:1px dashed currentColor;border-radius:6px;font-size:14px}
+.on{background:var(--key);color:var(--bg)}h3 small{font-weight:400;display:inline}
+</style></head><body><main>
+<h1>Afterglow and Ephemeris</h1>
+<p>This is two minutes of each theme, recorded from the app's own code and then repeated. Click the dashboard to move focus with the arrow keys.</p>
+<div class="scroll"><div class="grid" id="live" tabindex="0" role="img" aria-label="Live dashboard preview"></div></div>
+<div class="bar"><button id="t"><kbd>t</kbd> Theme: <span></span></button><button id="m"><kbd>m</kbd> Mode: <span></span></button><button id="p"></button><button id="copy">Copy as text</button></div>
+<h2>What moves</h2>
+<p id="about"></p>
+<p>Press one to jump to the next time it plays. They light up as they happen.</p>
+<div id="list"></div>
+</main>
+<script>
+{
+const D={{data}},C=D.colours,$=id=>document.getElementById(id),live=$('live');
+const ABOUT={afterglow:'Afterglow is a place: an evening sky that follows the hour, and a cat who watches whatever goes by.',ephemeris:'Ephemeris is a timekeeper: a flip date, the real phase of the moon, and an owl whose eyes follow the moth.'};
+const NAMES={afterglow:'Afterglow',ephemeris:'Ephemeris'};
+let [theme,mode]=(location.hash.slice(1)||'afterglow-dark').split('-');
+if(!D[theme+'-'+mode]){theme='afterglow';mode='dark'}
+let focus='todo',cells=[],tick=0,head=[],playing=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+const cur=()=>D[theme+'-'+mode];
+// blocks are painted as backgrounds so browser fonts can't leave seams; the characters stay copyable
+function paint(el,[ch,f,b,a]){
+  const fg=C[f],bg=C[b],s=el.style;el.textContent=ch;s.fontWeight=a&1?700:400;s.fontStyle=a&2?'italic':'';
+  const g=ch==='▀'?`linear-gradient(${fg} 50%,${bg} 50%)`:ch==='▌'?`linear-gradient(90deg,${fg} 50%,${bg} 50%)`:ch==='│'?`linear-gradient(${fg},${fg}) 4px 0/1px 100% no-repeat ${bg}`:ch==='█'?fg:bg;
+  s.background=g;s.color='▀▌│█'.includes(ch)?'transparent':fg;
+}
+function state(){const g=cur().base.slice();for(const [i,...c] of cur().focus[focus])g[i]=c;head.forEach((c,i)=>g[i]=c);return g}
+let shown=[];
+function show(){state().forEach((c,i)=>{const k=c.join();if(k!==shown[i]){paint(cells[i],c);shown[i]=k}})}
+function textOf(g){return Array.from({length:30},(_,r)=>g.slice(r*100,r*100+100).map(c=>c[0]).join('')).join('\n')}
+async function copy(b,t){const was=b.textContent;try{await navigator.clipboard.writeText(t);b.textContent='Copied'}catch{b.textContent='Copy failed'}setTimeout(()=>b.textContent=was,1500)}
+function apply(n){for(const [i,...c] of cur().ticks[n])head[i]=c}
+function seek(n){head=cur().base.slice(0,400);for(let i=0;i<=n;i++)apply(i);tick=n;show();light()}
+function step(){if(tick+1>=cur().ticks.length)return seek(0);apply(++tick);show();light()}
+const length=a=>a.frames*a.ticks;
+function light(){for(const b of document.querySelectorAll('#list button')){const i=+b.dataset.i;b.classList.toggle('on',cur().starts.some(([a,t])=>a===i&&tick>=t&&tick<t+length(D[theme][i])))}}
+const often=a=>a.rhythm==='always'?`a step every ${a.ticks/8} s`:a.rhythm==='regular'?`every ${a.gap/8} s`:a.rhythm==='random'?`about every ${a.gap} s`:'at launch and midnight';
+function load(n){
+  document.body.className=theme+'-'+mode;try{history.replaceState(null,'','#'+theme+'-'+mode)}catch{}
+  $('t').querySelector('span').textContent=NAMES[theme];$('m').querySelector('span').textContent=mode;$('about').textContent=ABOUT[theme];
+  const out=[];
+  for(const [rhythm,title] of [['always','Always'],['regular','Like clockwork'],['random','Now and then'],['once','Special occasions']]){
+    const list=D[theme].map((a,i)=>[a,i]).filter(([a])=>a.rhythm===rhythm&&(!a.only||a.only===mode));if(!list.length)continue;
+    const h=document.createElement('h3'),row=document.createElement('div');h.textContent=title;row.className='list';
+    for(const [a,i] of list){const b=document.createElement(rhythm==='always'?'span':'button'),s=document.createElement('small');
+      b.textContent=a.name[0].toUpperCase()+a.name.slice(1);s.textContent=often(a);b.append(s);b.dataset.i=i;
+      b.onclick=()=>{const at=cur().starts.filter(([x])=>x===i).map(x=>x[1]);if(at.length){const to=at.find(t=>t>tick)??at[0];seek(Math.max(0,to-(playing?3:0)));if(!playing)toggle()}};row.append(b)}
+    out.push(h,row)}
+  $('list').replaceChildren(...out);seek(n);
+}
+function toggle(){playing=!playing;$('p').textContent=playing?'Pause':'Play'}
+live.style.gridTemplateColumns='repeat(100,9px)';
+for(let i=0;i<3000;i++){const s=document.createElement('span');cells.push(s);live.append(s)}
+const swapT=()=>{theme=theme==='afterglow'?'ephemeris':'afterglow';load(0)},swapM=()=>{mode=mode==='dark'?'light':'dark';load(tick)};
+$('p').textContent=playing?'Pause':'Play';$('p').onclick=toggle;
+$('t').onclick=swapT;$('m').onclick=swapM;$('copy').onclick=e=>copy(e.target,textOf(state()));
+addEventListener('keydown',e=>{
+  if(e.metaKey||e.ctrlKey||e.altKey)return;
+  if(e.key==='t')swapT();else if(e.key==='m')swapM();
+  else if(document.activeElement===live&&e.key.startsWith('Arrow')){e.preventDefault();
+    if(e.key==='ArrowDown')focus='calendar';else if(e.key==='ArrowUp'&&focus==='calendar')focus='todo';
+    else if(e.key==='ArrowLeft'&&focus==='quote')focus='todo';else if(e.key==='ArrowRight'&&focus==='todo')focus='quote';show()}
+});
+load(0);setInterval(()=>{if(playing)step()},125);
+}
+</script></body></html>

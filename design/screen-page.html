@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>{{title}}</title>
+<meta name="viewport" content="width=device-width">
+<style>
+*{box-sizing:border-box;min-width:0}
+body{--bg:#0E0D1C;--ink:#E9E2F0;--key:#F0C274;margin:0;font:16px/1.55 -apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg)}
+body.afterglow-light{--bg:#E4DBE8;--ink:#2D2644;--key:#8A5600}body.ephemeris-dark{--bg:#121015;--ink:#EAE3E6;--key:#EDBF78}body.ephemeris-light{--bg:#DAD0CD;--ink:#332A36;--key:#8A5400}
+main{max-width:932px;margin:auto;padding:32px 16px 64px}
+h1{font-size:34px;line-height:1.1;margin:0 0 10px}h2{font-size:24px;line-height:1.15;margin:44px 0 8px}h3{font-size:16px;margin:0 0 8px}p{max-width:68ch;margin:0 0 16px}
+.scroll{overflow-x:auto}
+html{scroll-padding-top:72px}
+.grid{display:none;font:14.95px/18px Menlo,"DejaVu Sans Mono",Consolas,monospace;font-variant-ligatures:none;white-space:pre}
+.grid div{display:flex;height:18px}.grid span{display:block;flex:none;height:18px;overflow:hidden}
+body.afterglow-dark .afterglow-dark{display:block}body.afterglow-light .afterglow-light{display:block}body.ephemeris-dark .ephemeris-dark{display:block}body.ephemeris-light .ephemeris-light{display:block}
+.bar{position:sticky;top:0;z-index:1;display:flex;gap:8px;padding:10px 0;background:var(--bg)}
+button{font:inherit;font-size:14px;min-height:44px;padding:0 14px;border:1px solid currentColor;border-radius:6px;background:none;color:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:3px solid var(--key);outline-offset:2px}kbd{font:700 13px Menlo,monospace;color:var(--key)}
+nav{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px}nav a{color:inherit;padding:6px 0}.copy{margin-top:12px}
+</style></head><body class="afterglow-dark"><main>
+<h1>{{title}}</h1>
+<p>Every state, drawn to scale. Press t or m here to switch them all at once.</p>
+<nav>{{nav}}</nav>
+<div class="bar"><button id="t"><kbd>t</kbd> Theme: <span>Afterglow</span></button><button id="m"><kbd>m</kbd> Mode: <span>dark</span></button></div>
+{{sections}}</main>
+<script>
+{
+let [theme,mode]=document.body.className.split('-');
+const $=id=>document.getElementById(id);
+const set=()=>{document.body.className=theme+'-'+mode;$('t').querySelector('span').textContent=theme==='afterglow'?'Afterglow':'Ephemeris';$('m').querySelector('span').textContent=mode};
+const swapT=()=>{theme=theme==='afterglow'?'ephemeris':'afterglow';set()},swapM=()=>{mode=mode==='dark'?'light':'dark';set()};
+$('t').onclick=swapT;$('m').onclick=swapM;
+addEventListener('keydown',e=>{if(e.metaKey||e.ctrlKey||e.altKey)return;if(e.key==='t')swapT();else if(e.key==='m')swapM()});
+document.querySelectorAll('.copy').forEach(b=>b.onclick=async()=>{
+  const text=[...b.parentNode.querySelectorAll('.'+theme+'-'+mode+'>div')].map(d=>d.textContent).join('\n');
+  try{await navigator.clipboard.writeText(text);b.textContent='Copied'}catch{b.textContent='Copy failed'}
+  setTimeout(()=>b.textContent='Copy as text',1500)});
+}
+</script></body></html>
