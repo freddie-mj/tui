@@ -7,6 +7,7 @@ add_link_options(-fsanitize=address,undefined)
 
 set(CALENDAR_SYNC_SCRIPT "${CMAKE_SOURCE_DIR}/sync/calendar_sync.py" CACHE FILEPATH "What keeps the calendar in step with Google")
 
+# Everything but main(), so that the tests can use it too
 add_library(dashboard STATIC
         src/app.c
         src/app.h
@@ -58,4 +59,9 @@ add_executable(tui src/main.c)
 target_link_libraries(tui PRIVATE dashboard)
 
 enable_testing()
+foreach(name themes)
+    add_executable(${name}_test tests/${name}_test.c)
+    target_link_libraries(${name}_test PRIVATE dashboard)
+    add_test(NAME ${name} COMMAND ${name}_test)
+endforeach()
 add_test(NAME calendar_sync COMMAND python3 ${CMAKE_SOURCE_DIR}/sync/test_calendar_sync.py)
