@@ -14,7 +14,9 @@ add_library(dashboard STATIC
         src/tui/paint.c
         src/tui/paint.h
         src/tui/screen.c
-        src/tui/screen.h)
+        src/tui/screen.h
+        src/tui/terminal.c
+        src/tui/terminal.h)
 target_include_directories(dashboard PUBLIC src)
 target_link_libraries(dashboard PUBLIC m)
 
