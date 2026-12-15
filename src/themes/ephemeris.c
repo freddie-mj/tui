@@ -307,22 +307,38 @@ static Look owl_look(const HeaderState *state, const int owl, const int moon)
     return state->plays[LOOK_ROUND].frame != AT_REST ? LOOKS[state->plays[LOOK_ROUND].frame] : LOOK_AHEAD;
 }
 
+// Returns false for a part of the art that is see-through.
+static bool owl_colour(const char part, const OwlColours *paint, uint32_t *colour)
+{
+    switch (part) {
+        case '#': *colour = paint->feathers; return true;
+        case 'w': *colour = paint->belly; return true;
+        case 'o': *colour = paint->eye; return true;
+        case 'p': *colour = paint->pupil; return true;
+        case 'b': *colour = paint->beak; return true;
+        case '|': *colour = paint->branch; return true;
+        case '*': *colour = paint->leaf; return true;
+        default: return false;
+    }
+}
+
 static void paint_owl_row(const Screen *scr, const Rect area, const char *art, const int pixel_row, const int left, const OwlColours *paint)
 {
     for (int x = 0; art[x] != '\0'; x++) {
         uint32_t colour;
-        switch (art[x]) {
-            case '#': colour = paint->feathers; break;
-            case 'w': colour = paint->belly; break;
-            case 'o': colour = paint->eye; break;
-            case 'p': colour = paint->pupil; break;
-            case 'b': colour = paint->beak; break;
-            case '|': colour = paint->branch; break;
-            case '*': colour = paint->leaf; break;
-            default: continue;
+        if (owl_colour(art[x], paint, &colour)) {
+            stamp_pixel(scr, area, pixel_row, left + x, colour);
         }
-        stamp_pixel(scr, area, pixel_row, left + x, colour);
     }
+}
+
+bool owl_pixel(const Mode mode, const bool blinking, const int row, const int col, uint32_t *colour)
+{
+    static_assert(OWL_PIXEL_ROWS == OWL_ROWS && ANIMAL_COLS == OWL_COLS);
+    const bool eyes = row == EYE_ROW || row == EYE_ROW + 1;
+    const bool pupil = row == EYE_ROW && (col == 3 || col == 7);
+    const char part = eyes && blinking ? EYES_SHUT[row - EYE_ROW][col] : pupil ? 'p' : OWL[row][col];
+    return owl_colour(part, &OWL_COLOURS[mode], colour);
 }
 
 static void paint_owl(const Screen *scr, const Rect area, const HeaderState *state, const int owl, const int moon)

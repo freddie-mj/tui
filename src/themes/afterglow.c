@@ -325,6 +325,12 @@ static void paint_cat(const Canvas *canvas)
     stamp_sprite(canvas->scr, canvas->area, art, CAT_ROWS, CAT_PIXEL_ROW, left, scene->cat, scene->sun);
 }
 
+char cat_pixel(const bool blinking, const int row, const int col)
+{
+    static_assert(CAT_PIXEL_ROWS == CAT_ROWS && ANIMAL_COLS == CAT_COLS);
+    return row == EYE_ROW && col == 0 && !blinking ? 'o' : TAILS[0][row][col];
+}
+
 static void paint_visitor(const Canvas *canvas)
 {
     const int frame = visit_frame(canvas->state);

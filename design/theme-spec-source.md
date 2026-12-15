@@ -58,6 +58,23 @@ Moon: age is the days since the new moon of 2000-01-06 18:14 UTC, modulo 29.5305
 
 The art is in each theme's C file, one character to a half-block pixel, so two rows make one cell row. `design/record.c` plays the real headers for the preview page, so the page always matches the app.
 
+## Splash screen
+
+It shows for 4.6 seconds at launch, in the theme and mode last used. Any key skips it and does nothing else, except that `q` and `Ctrl+C` quit. It is one scene for both themes, with the cat and the owl together.
+
+There is very little in it, but it is never quite still. The sky is a gradient of 23 flat shades whose edges ripple slowly, and 16 stars each twinkle at their own speed.
+
+| Seconds | What happens |
+|---|---|
+| 0 to 0.6 | the sky and stars fade in |
+| 0.5 to 1.3 | the logo and the tagline fade in |
+| 1.6 to 2.2 | the owl leans in from the left, near the top |
+| 2.4 to 3.0 | the cat's ears and eyes come up at the bottom right |
+| 2.9 and 3.5 | the owl blinks, then the cat |
+| 3.9 to 4.6 | the scene fades out, then the app fades in |
+
+Both animals look towards the logo. The logo is one flat colour with no outline, at least 4.5:1 against the sky. The animals are drawn at twice their size from 70 by 20, at their own size from 44 by 14, and not at all below that. The colours are each theme's own, kept in `src/splash.c`.
+
 ## Selecting and editing
 
 Every fullscreen view follows these rules. The app shares the code for them in `src/views/rows.c`, and the mockups in `fullscreen.py`.
@@ -220,6 +237,7 @@ Not designed yet: a week view, making events repeat, guests, and signing in from
 - `src/themes/afterglow.c` and `src/themes/ephemeris.c`: one file per theme, with its colours, sprites and header.
 - `src/header.c`: decides which frame of each animation is showing.
 - `tests/themes_test.c`: checks the animations' timing by running a day of each theme.
+- `src/splash.c`: the splash screen. `tests/splash_test.c` draws every moment of it at many sizes.
 - `src/settings.c`: remembers the last theme and mode in `~/.config/tui/theme`, or under `$XDG_CONFIG_HOME` if that is set.
 - `src/todo.c`: the to-do list and its file. `src/date.c` reads and writes dates, and `src/text_field.c` is one line of typing.
 - `src/quotes.c`: reads, picks and undoes quotes, checked by `tests/quotes_test.c`. `src/views/quote_view.c` wraps and paints them.

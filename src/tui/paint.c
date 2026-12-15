@@ -58,16 +58,6 @@ void fill(const Screen *scr, const Rect area, const uint32_t cp, const uint32_t 
     }
 }
 
-void fill_gradient(const Screen *scr, const Rect area, const uint32_t top, const uint32_t bottom)
-{
-    const uint8_t attributes = 0;
-    for (int row = 0; row < area.rows; row++) {
-        const uint32_t colour = mix_colour(top, bottom, row, area.rows - 1);
-        const Rect line = { .row = area.row + row, .col = area.col, .rows = 1, .cols = area.cols };
-        fill(scr, line, BLK_EMPTY, &colour, &colour, &attributes);
-    }
-}
-
 void fill_row(const Screen *scr, const Rect area, const int row, const uint32_t cp, const uint32_t fg)
 {
     for (int col = 0; col < area.cols; col++) {
@@ -153,22 +143,6 @@ void stamp_cut(const Screen *scr, const Rect area, const char *text, const int r
 void stamp_centred(const Screen *scr, const Rect area, const char *text, const int row, const uint32_t *fg, const uint32_t *bg, const uint8_t *attributes)
 {
     stamp(scr, area, text, row, (area.cols - text_cells(text)) / 2, fg, bg, attributes);
-}
-
-void stamp_art(const Screen *scr, const Rect area, const char *const *art, const int art_rows, const int row, const int col, const uint32_t left, const uint32_t right)
-{
-    for (int y = 0; y < art_rows; y++) {
-        const int width = (int)strlen(art[y]) * ART_PIXEL_COLS;
-        for (int x = 0; x < width; x++) {
-            Cell *cell = cell_at(scr, area, row + y, col + x);
-            if (cell == nullptr || art[y][x / ART_PIXEL_COLS] != '#') {
-                continue;
-            }
-
-            const uint32_t colour = mix_colour(left, right, x, width - 1);
-            *cell = (Cell){ .ch = BLK_FULL, .fg = colour, .bg = colour };
-        }
-    }
 }
 
 void stamp_pixel(const Screen *scr, const Rect area, const int pixel_row, const int col, const uint32_t colour)

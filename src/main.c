@@ -14,7 +14,6 @@
 #include "tui/terminal.h"
 
 #define TICK_MS 1000 // upper limit
-#define SPLASH_MS 1000
 #define PARTIAL_KEY_MS 25 // how long to wait for the rest of a key
 
 static volatile sig_atomic_t stop_requested = 0;
@@ -90,7 +89,8 @@ int main() {
         return fail("Could not set up the terminal");
     }
 
-    const int64_t splash_end = now_ms() + SPLASH_MS;
+    const int64_t splash_start = now_ms();
+    bool splash = true;
 
     char keys[64];
     int held = 0; // bytes in keys not yet turned into events
@@ -108,18 +108,20 @@ int main() {
         }
 
         const int64_t now = now_ms();
-        const bool splash = now < splash_end;
-        if (splash) {
-            startup(&screen);
-        } else {
+        const int shown_ms = (int)(now - splash_start < SPLASH_MS ? now - splash_start : SPLASH_MS);
+        splash = splash && shown_ms < SPLASH_MS;
+        if (!splash || shown_ms >= SPLASH_APP_MS) {
             app_update(&app, &screen, now, time(nullptr));
             app_paint(&app, &screen);
+        }
+        if (splash) {
+            splash_paint(&screen, app.settings.theme, app.settings.mode, shown_ms);
         }
         if (draw(&screen, &fg, &bg, &attr) == -1) {
             return fail("Could not draw to the terminal");
         }
 
-        int timeout = splash ? (int)(splash_end - now) : app_timeout(&app, now, TICK_MS);
+        int timeout = splash ? splash_timeout(shown_ms) : app_timeout(&app, now, TICK_MS);
         if (held > 0) {
             timeout = PARTIAL_KEY_MS;
         }
@@ -157,6 +159,7 @@ int main() {
             held += count;
         }
 
+        bool skipping = splash;
         int used = 0;
         while (used < held) {
             Event event;
@@ -166,8 +169,14 @@ int main() {
             }
             used += input_size;
 
-            if (splash ? app_is_quit(&event) : !app_handle(&app, &event)) {
+            if (event.type == EVENT_PASTE_START) {
+                skipping = false; // the app has to see this, or it would take what follows for keys
+            }
+            if (skipping ? app_is_quit(&event) : !app_handle(&app, &event)) {
                 running = false;
+            }
+            if (event.type != EVENT_UNKNOWN) {
+                splash = false; // any key skips it, and does nothing else
             }
         }
 
