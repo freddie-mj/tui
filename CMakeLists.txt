@@ -6,9 +6,21 @@ add_compile_options(-Wall -Wextra -g -fsanitize=address,undefined)
 add_link_options(-fsanitize=address,undefined)
 
 add_library(dashboard STATIC
+        src/app.c
+        src/app.h
+        src/files.c
+        src/files.h
+        src/header.c
+        src/header.h
+        src/settings.c
+        src/settings.h
         src/splash.c
         src/splash.h
+        src/theme.c
         src/theme.h
+        src/themes/afterglow.c
+        src/themes/ephemeris.c
+        src/themes/themes.h
         src/tui/glyphs.c
         src/tui/glyphs.h
         src/tui/input.c
@@ -18,7 +30,14 @@ add_library(dashboard STATIC
         src/tui/screen.c
         src/tui/screen.h
         src/tui/terminal.c
-        src/tui/terminal.h)
+        src/tui/terminal.h
+        src/views/calendar_view.c
+        src/views/calendar_view.h
+        src/views/quote_view.c
+        src/views/quote_view.h
+        src/views/todo_view.c
+        src/views/todo_view.h
+        src/views/view.h)
 target_include_directories(dashboard PUBLIC src)
 target_link_libraries(dashboard PUBLIC m)
 

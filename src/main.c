@@ -4,14 +4,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
+#include "app.h"
 #include "splash.h"
 #include "tui/input.h"
 #include "tui/screen.h"
 #include "tui/terminal.h"
 
 #define TICK_MS 1000 // upper limit
+#define SPLASH_MS 1000
 #define PARTIAL_KEY_MS 25 // how long to wait for the rest of a key
 
 static volatile sig_atomic_t stop_requested = 0;
@@ -27,6 +30,13 @@ static void request_resize(const int signal_number)
 {
     (void)signal_number;
     resize_requested = 1;
+}
+
+static int64_t now_ms()
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now); // unlike the time of day, this never jumps
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
 static int fail(const char *message)
@@ -61,6 +71,10 @@ int main() {
         return 1;
     }
 
+    App app;
+    app_init(&app);
+    srand((unsigned)time(nullptr)); // only picks which animation plays next
+
     uint32_t fg = UINT32_MAX, bg = UINT32_MAX; // not real colours, so draw() always sends the first ones
     uint8_t attr = 0;
 
@@ -75,6 +89,8 @@ int main() {
     if (terminal_start() == -1) {
         return fail("Could not set up the terminal");
     }
+
+    const int64_t splash_end = now_ms() + SPLASH_MS;
 
     char keys[64];
     int held = 0; // bytes in keys not yet turned into events
@@ -91,12 +107,22 @@ int main() {
             }
         }
 
-        startup(&screen);
+        const int64_t now = now_ms();
+        const bool splash = now < splash_end;
+        if (splash) {
+            startup(&screen);
+        } else {
+            app_update(&app, &screen, now, time(nullptr));
+            app_paint(&app, &screen);
+        }
         if (draw(&screen, &fg, &bg, &attr) == -1) {
             return fail("Could not draw to the terminal");
         }
 
-        const int timeout = held > 0 ? PARTIAL_KEY_MS : TICK_MS;
+        int timeout = splash ? (int)(splash_end - now) : app_timeout(&app, now, TICK_MS);
+        if (held > 0) {
+            timeout = PARTIAL_KEY_MS;
+        }
 
         struct pollfd input = { .fd = STDIN_FILENO, .events = POLLIN };
         const int ready = poll(&input, 1, timeout);
@@ -133,7 +159,7 @@ int main() {
             }
             used += input_size;
 
-            if ((event.type == EVENT_CHAR && event.ch == 'q') || (event.type == EVENT_CTRL && event.ch == 'c')) {
+            if (splash ? app_is_quit(&event) : !app_handle(&app, &event)) {
                 running = false;
             }
         }
