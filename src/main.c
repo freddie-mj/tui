@@ -124,19 +124,26 @@ int main() {
             timeout = PARTIAL_KEY_MS;
         }
 
-        struct pollfd input = { .fd = STDIN_FILENO, .events = POLLIN };
-        const int ready = poll(&input, 1, timeout);
+        struct pollfd waits[] = {
+            { .fd = STDIN_FILENO, .events = POLLIN },
+            { .fd = app.calendar_sync.fd, .events = POLLIN }, // ignored while it is -1
+        };
+        const int ready = poll(waits, 2, timeout);
         if (ready == -1) {
             if (errno == EINTR) {
                 continue; // interrupt, which we handle ourselves!
             }
             return fail("Could not wait for input");
         }
-        if (ready == 0 && held == 0) {
-            continue; // poll succeeded but no returned events :(
+        if (waits[1].revents != 0) {
+            calendar_sync_read(&app.calendar_sync);
+        }
+        const bool typed = waits[0].revents != 0;
+        if (!typed && (ready > 0 || held == 0)) {
+            continue; // no keys, and any partial one still has time to finish
         }
 
-        if (ready > 0) {
+        if (typed) {
             const int count = (int)read(STDIN_FILENO, keys + held, sizeof(keys) - held);
             if (count == -1) {
                 if (errno == EINTR) {
@@ -153,7 +160,7 @@ int main() {
         int used = 0;
         while (used < held) {
             Event event;
-            const int input_size = input_parse(keys + used, held - used, ready > 0, &event);
+            const int input_size = input_parse(keys + used, held - used, typed, &event);
             if (input_size == 0) {
                 break; // wait for the rest of this key
             }

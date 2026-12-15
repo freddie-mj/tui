@@ -1,6 +1,7 @@
 #ifndef APP_H
 #define APP_H
 
+#include "calendar_sync.h"
 #include "header.h"
 #include "settings.h"
 #include "views/todo_view.h"
@@ -18,6 +19,7 @@ typedef struct {
     ViewId focused;
     bool fullscreen;
     TodoState todo;
+    CalendarSync calendar_sync;
     Settings settings;
     Header header;
     bool pasting;

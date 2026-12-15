@@ -1,0 +1,513 @@
+"""Runs the sync against a pretend Google. Run: python3 test_calendar_sync.py"""
+import contextlib
+import datetime
+import http.server
+import io
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+import urllib.parse
+import urllib.request
+from unittest import mock
+
+import calendar_sync as cs
+
+
+class FakeGoogle(http.server.ThreadingHTTPServer):
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.calendars = {}          # events and changes for each calendar, by id
+        self.add_calendar("primary")
+        self.listed = [{"id": "me@example.com", "summary": "Me", "primary": True, "selected": True,
+                        "accessRole": "owner", "backgroundColor": "#0088aa"}]
+        self.calls = []              # except for the list of calendars
+        self.gone = set()            # calendars that give a 404
+        self.broken = None           # a (status, reason) to give every API call
+        self.refuse = set()          # titles that get a 403
+        self.drop_reply_to = None    # do what this method asks, but hang up instead of answering
+        self.before_reply = None     # called once, after a change but before answering
+        self.oldest_token, self.page_size, self.dead_login, self.access = 0, 100, False, "good"
+        self.scope = " ".join(cs.SCOPES)
+
+    events = property(lambda self: self.calendars["primary"][0])
+    changes = property(lambda self: self.calendars["primary"][1])
+
+    def add_calendar(self, calendar, **listing):
+        self.calendars[calendar] = ({}, [])
+        if listing:
+            self.listed.append({"id": calendar, "summary": calendar, "selected": True, "accessRole": "owner", **listing})
+            return self.listed[-1]
+
+    def put(self, event_id, updated=None, calendar="primary", **fields):
+        events, changes = self.calendars[calendar]
+        event = {"id": event_id, "iCalUID": event_id + "@google.com", "status": "confirmed", "start": {"dateTime": "2026-12-16T10:00:00Z"},
+                 "end": {"dateTime": "2026-12-16T11:00:00Z"}, **events.get(event_id, {}), **fields}
+        for end in ("start", "end"):
+            event[end] = {k: v for k, v in event[end].items() if v is not None}
+        changes.append(event_id)
+        event["etag"] = '"%d"' % len(changes)
+        event["updated"] = cs.to_stamp(updated if updated is not None else time.time() + 1)
+        events[event_id] = event
+        return event
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, status, body=None):
+        google = self.server
+        if status < 300 and google.before_reply and self.command in ("PATCH", "DELETE"):
+            hook, google.before_reply = google.before_reply, None
+            hook()
+        if status < 300 and google.drop_reply_to == self.command and self.path != "/token":
+            self.close_connection = True
+            return
+        data = b"" if body is None else json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def refuse(self, status, reason):
+        self.reply(status, {"error": {"errors": [{"reason": reason}]}})
+
+    def handle_any(self):
+        google = self.server
+        raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/token":
+            form = dict(urllib.parse.parse_qsl(raw.decode()))
+            google.calls.append(("TOKEN", form))
+            if google.dead_login:
+                return self.reply(400, {"error": "invalid_grant"})
+            google.access = "good"
+            return self.reply(200, {"access_token": "good", "expires_in": 3600, "refresh_token": "r",
+                                    "scope": google.scope})
+        url = urllib.parse.urlsplit(self.path)
+        query = dict(urllib.parse.parse_qsl(url.query))
+        if url.path == "/users/me/calendarList":
+            if google.broken:
+                return self.refuse(*google.broken)
+            if self.headers["Authorization"] != "Bearer " + google.access:
+                return self.refuse(401, "authError")
+            return self.reply(200, {"items": google.listed, "nextSyncToken": "unused"})
+        _, _, calendar, _, *event_id = map(urllib.parse.unquote, url.path.split("/"))
+        event_id = event_id[0] if event_id else ""
+        events = google.calendars[calendar][0]
+        body = json.loads(raw) if raw else {}
+        google.calls.append((self.command, event_id, query or body))
+        if google.broken:
+            return self.refuse(*google.broken)
+        if self.headers["Authorization"] != "Bearer " + google.access:
+            return self.refuse(401, "authError")
+        if calendar in google.gone:
+            return self.refuse(404, "notFound")
+        if self.command == "GET" and not event_id:
+            return self.list(query, *google.calendars[calendar])
+        if body.get("summary") in google.refuse:
+            return self.refuse(403, "forbidden")
+        if self.command == "POST":
+            if body["id"] in events:
+                return self.refuse(409, "duplicate")
+            return self.reply(200, google.put(body.pop("id"), calendar=calendar, **body))
+        event = events.get(event_id)
+        if event is None:
+            return self.refuse(404, "notFound")
+        if self.command == "GET":
+            return self.reply(200, event)
+        if self.headers["If-Match"] not in (None, event["etag"]):
+            return self.refuse(412, "conditionNotMet")
+        if self.command == "DELETE":
+            if event["status"] == "cancelled":
+                return self.refuse(410, "deleted")
+            google.put(event_id, calendar=calendar, status="cancelled")
+            return self.reply(204)
+        return self.reply(200, google.put(event_id, calendar=calendar, **body))
+
+    do_GET = do_POST = do_PATCH = do_DELETE = handle_any
+
+    def list(self, query, events, changes):
+        google = self.server
+        if "syncToken" in query:
+            assert not {"timeMin", "timeMax"} & set(query)
+            since = int(query["syncToken"])
+            if since < google.oldest_token:
+                return self.refuse(410, "fullSyncRequired")
+            items = [events[i] for i in dict.fromkeys(changes[since:])]
+        else:
+            items = [e for e in events.values() if e["status"] != "cancelled"
+                     and e["start"].get("dateTime", "0") < query["timeMax"]]
+        at = int(query.get("pageToken", 0))
+        page = {"items": items[at:at + google.page_size]}
+        if at + google.page_size < len(items):
+            page["nextPageToken"] = str(at + google.page_size)
+        else:
+            page["nextSyncToken"] = str(len(changes))
+        self.reply(200, page)
+
+
+class SyncTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.google = FakeGoogle()
+        threading.Thread(target=self.google.serve_forever, kwargs={"poll_interval": .01}, daemon=True).start()
+        self.addCleanup(self.google.server_close)
+        self.addCleanup(self.google.shutdown)
+        base = "http://127.0.0.1:%d" % self.google.server_port
+        for patch in (mock.patch.dict(os.environ, XDG_DATA_HOME=folder.name),
+                      mock.patch.multiple(cs, API=base, TOKEN_URL=base + "/token", TIMEOUT_S=2)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        cs.save_account({"client_id": "c", "client_secret": "s", "refresh_token": "r",
+                         "access_token": "good", "expires": time.time() + 3600})
+        self.db = cs.open_db()
+        self.addCleanup(self.db.close)
+
+    def sync(self, state="synced", waiting=0):
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            line = cs.sync().split()
+        self.assertEqual((line[0], int(line[2])), (state, waiting), errors.getvalue())
+
+    def rows(self):
+        return {row["id"]: dict(row) for row in self.db.execute("SELECT * FROM events")}
+
+    def token(self, calendar="primary"):
+        return self.db.execute("SELECT token FROM calendars WHERE id = ?", (calendar,)).fetchone()[0]
+
+    def titles(self):
+        return sorted(row["title"] for row in self.rows().values())
+
+    def edit(self, event_id, when=None, **fields):
+        fields.update(pending=1, edited=int((when or time.time()) * 1000))
+        self.db.execute("UPDATE events SET %s WHERE id = ?" % ", ".join(k + " = ?" for k in fields),
+                        (*fields.values(), event_id))
+
+    def create(self, title="new", start=1797415200):
+        event_id = cs.new_id()
+        self.db.execute("INSERT INTO events (id, title, all_day, start, end, pending, edited) VALUES"
+                        " (?, ?, 0, ?, ?, 1, ?)", (event_id, title, start, start + 3600, int(time.time() * 1000)))
+        return event_id
+
+    # ---- Fetching ----
+
+    def test_fetches_all_pages_then_only_changes(self):
+        self.google.page_size = 2
+        for i in range(5):
+            self.google.put("event%d" % i, summary="t%d" % i)
+        self.sync()
+        self.assertEqual(self.titles(), ["t0", "t1", "t2", "t3", "t4"])
+        self.google.put("event1", summary="renamed")
+        self.google.put("event2", status="cancelled")
+        self.google.calls.clear()
+        self.sync()
+        self.assertEqual(self.titles(), ["renamed", "t0", "t3", "t4"])
+        self.assertIn("syncToken", self.google.calls[0][2])
+
+    def test_times(self):
+        self.google.put("offset", start={"dateTime": "2026-12-16T10:00:00+02:00"},
+                        end={"dateTime": "2026-12-16T11:30:00+02:00"})
+        self.google.put("allday", start={"date": "1970-01-02"}, end={"date": "1970-01-04"})
+        self.sync()
+        rows = self.rows()
+        want = int(datetime.datetime(2026, 12, 16, 8, tzinfo=datetime.timezone.utc).timestamp())
+        self.assertEqual((rows["offset"]["start"], rows["offset"]["end"]), (want, want + 5400))
+        self.assertEqual((rows["allday"]["all_day"], rows["allday"]["start"], rows["allday"]["end"]), (1, 1, 3))
+
+    def test_expired_token_fetches_everything_and_keeps_edits(self):
+        self.google.put("gone", summary="gone")
+        self.google.put("kept", summary="kept")
+        self.sync()
+        del self.google.events["gone"]
+        self.google.oldest_token = 99
+        self.google.refuse.add("mine")
+        self.edit("kept", title="mine")
+        self.sync(waiting=1)
+        self.assertEqual(self.titles(), ["mine"])
+
+    def test_old_window_is_fetched_again_without_losing_far_events(self):
+        far = self.create("far", int(time.time()) + cs.FUTURE_S + 999)
+        self.sync()
+        self.db.execute("UPDATE calendars SET fetched_all = fetched_all - ?", (cs.REFETCH_S + 1,))
+        self.google.calls.clear()
+        self.sync()
+        self.assertIn("timeMin", self.google.calls[0][2])
+        self.assertIn(far, self.rows())
+
+    def test_interrupted_fetch_changes_nothing(self):
+        self.google.put("event", summary="old")
+        self.sync()
+        token = self.token()
+        self.google.put("event", summary="new")
+        self.google.put("event2", summary="second")
+        real = cs.store
+        with mock.patch.object(cs, "store", side_effect=lambda db, c, i: real(db, c, i) if i["id"] == "event" else 1 / 0):
+            self.sync("failed")
+        self.assertEqual((self.titles(), self.token()), (["old"], token))
+        self.sync()
+        self.assertEqual(self.titles(), ["new", "second"])
+
+    # ---- Sending ----
+
+    def test_add_edit_delete(self):
+        event_id = self.create()
+        self.sync()
+        self.assertEqual(self.google.events[event_id]["summary"], "new")
+        self.edit(event_id, title="edited", all_day=1, start=20803, end=20804)
+        self.sync()
+        self.assertEqual(self.google.events[event_id]["start"], {"date": "2026-12-16"})
+        self.edit(event_id, deleted=1)
+        self.sync()
+        self.assertEqual(self.google.events[event_id]["status"], "cancelled")
+        self.assertEqual(self.rows(), {})
+
+    def test_deleting_one_occurrence_leaves_the_series(self):
+        self.google.put("series_1", summary="a", recurringEventId="series")
+        self.google.put("series_2", summary="b", recurringEventId="series")
+        self.sync()
+        self.edit("series_1", deleted=1)
+        self.google.calls.clear()
+        self.sync()
+        self.assertEqual(self.google.calls[0], ("PATCH", "series_1", {"status": "cancelled"}))
+        self.assertEqual(self.titles(), ["b"])
+
+    def test_lost_reply_does_not_add_twice(self):
+        event_id = self.create()
+        self.google.drop_reply_to = "POST"
+        self.sync("offline", 1)
+        self.google.drop_reply_to = None
+        self.edit(event_id, when=time.time() + 60, title="edited meanwhile")
+        self.sync()
+        self.assertEqual([e["summary"] for e in self.google.events.values()], ["edited meanwhile"])
+
+    def test_lost_replies_to_edit_and_delete(self):
+        self.google.put("event", summary="old")
+        self.sync()
+        self.edit("event", title="mine")
+        self.google.drop_reply_to = "PATCH"
+        self.sync("offline", 1)
+        self.google.drop_reply_to = None
+        self.sync()
+        self.assertEqual(self.titles(), ["mine"])
+        self.edit("event", deleted=1)
+        self.google.drop_reply_to = "DELETE"
+        self.sync("offline", 1)
+        self.google.drop_reply_to = None
+        self.sync()
+        self.assertEqual(self.rows(), {})
+
+    def test_edit_made_while_sending_is_kept(self):
+        self.google.put("event", summary="old")
+        self.sync()
+        self.edit("event", title="first")
+        self.google.before_reply = lambda: self.edit_elsewhere("event", "second")
+        self.sync(waiting=1)
+        self.assertEqual(self.titles(), ["second"])
+        self.sync()
+        self.assertEqual(self.google.events["event"]["summary"], "second")
+
+    def edit_elsewhere(self, event_id, title):
+        db = cs.open_db()
+        db.execute("UPDATE events SET title = ?, pending = 1, edited = ? WHERE id = ?",
+                   (title, int((time.time() + 60) * 1000), event_id))
+        db.close()
+
+    def test_one_refusal_does_not_stop_the_rest(self):
+        self.google.refuse.add("bad")
+        self.create("bad")
+        self.create("good")
+        self.sync(waiting=1)
+        self.assertEqual([e["summary"] for e in self.google.events.values()], ["good"])
+        self.assertEqual(self.titles(), ["bad", "good"])
+
+    # ---- Both sides changed ----
+
+    def conflict(self, theirs_after, **mine):
+        self.google.put("event", summary="old")
+        self.sync()
+        now = time.time()
+        self.edit("event", when=now, **mine)
+        return now + theirs_after
+
+    def test_newer_edit_wins(self):
+        for after, winner in ((-60, "mine"), (60, "theirs")):
+            with self.subTest(winner):
+                self.google.put("event", updated=self.conflict(after, title="mine"), summary="theirs")
+                self.sync()
+                self.assertEqual((self.titles(), self.google.events["event"]["summary"]), ([winner], winner))
+
+    def test_edit_against_their_delete(self):
+        for after, left in ((-60, ["mine"]), (60, [])):
+            with self.subTest(left):
+                self.google.put("event", status="confirmed")
+                self.google.put("event", updated=self.conflict(after, title="mine"), status="cancelled")
+                self.sync()
+                self.assertEqual(self.titles(), left)
+                self.assertEqual(self.google.events["event"]["status"], "confirmed" if left else "cancelled")
+
+    def test_delete_against_their_edit(self):
+        for after, left in ((60, ["theirs"]), (-60, [])):
+            with self.subTest(left):
+                self.google.put("event", updated=self.conflict(after, deleted=1), summary="theirs")
+                self.sync()
+                self.assertEqual(self.titles(), left)
+
+    def test_edit_to_an_event_google_has_forgotten(self):
+        self.google.put("event", summary="old")
+        self.sync()
+        del self.google.events["event"]
+        self.google.changes.clear()
+        self.db.execute("UPDATE calendars SET token = '0'")
+        self.edit("event", title="mine")
+        self.sync()
+        self.assertEqual(self.titles(), ["mine"])
+        self.assertEqual([e["summary"] for e in self.google.events.values()], ["mine"])
+
+    # ---- Several calendars ----
+
+    def test_shows_what_is_ticked(self):
+        for name, listing in (("ticked", {"summaryOverride": "Mine"}), ("unticked", {"selected": False}),
+                              ("hidden", {"hidden": True}), ("busy", {"accessRole": "freeBusyReader"}),
+                              ("en.uk#holiday@group", {"accessRole": "reader", "backgroundColor": "#ff0010"})):
+            self.google.add_calendar(name, **listing)
+            self.google.put("e", calendar=name, summary=name)
+        self.google.put("e", summary="main")
+        self.google.listed[0]["selected"] = False  # the main one shows whatever happens
+        self.sync()
+        self.assertEqual([r["title"] for r in self.db.execute("SELECT title FROM events ORDER BY title")],
+                         ["en.uk#holiday@group", "main", "ticked"])
+        calendars = {row["id"]: row for row in self.db.execute("SELECT * FROM calendars")}
+        self.assertEqual(calendars["ticked"]["name"], "Mine")
+        holidays = calendars["en.uk#holiday@group"]
+        self.assertEqual((holidays["writable"], holidays["colour"]), (0, 0xff0010))
+        self.assertEqual((calendars["primary"]["writable"], calendars["primary"]["colour"]), (1, 0x0088aa))
+
+    def test_changes_go_to_their_own_calendar(self):
+        self.google.add_calendar("work", accessRole="writer")
+        self.google.put("e", summary="mine")
+        self.google.put("e", calendar="work", summary="theirs")
+        self.sync()
+        self.db.execute("UPDATE events SET title = 'edited', pending = 1, edited = ? WHERE calendar = 'work'",
+                        (int(time.time() * 1000),))
+        self.sync()
+        self.assertEqual(self.google.events["e"]["summary"], "mine")
+        self.assertEqual(self.google.calendars["work"][0]["e"]["summary"], "edited")
+        self.db.execute("UPDATE events SET deleted = 1, pending = 1 WHERE calendar = 'primary'")
+        self.sync()
+        self.assertEqual(self.google.calendars["work"][0]["e"]["status"], "confirmed")
+        self.assertEqual(self.titles(), ["edited"])
+
+    def test_unticking_sends_changes_then_clears_it(self):
+        listing = self.google.add_calendar("work", accessRole="writer")
+        self.google.put("e", calendar="work", summary="old")
+        self.google.put("f", calendar="work", summary="other")
+        self.sync()
+        self.edit("e", title="edited")
+        listing["selected"] = False
+        self.google.refuse.add("edited")
+        self.sync(waiting=1)
+        self.assertEqual(self.titles(), ["edited"])
+        self.google.refuse.clear()
+        self.sync()
+        self.assertEqual(self.google.calendars["work"][0]["e"]["summary"], "edited")
+        self.assertEqual(self.titles(), [])
+        listing["selected"] = True
+        self.sync()
+        self.assertEqual(self.titles(), ["edited", "other"])
+
+    def test_change_to_a_calendar_that_has_gone_is_kept_until_deleted(self):
+        self.google.add_calendar("work", accessRole="writer")
+        self.google.put("e", calendar="work", summary="old")
+        self.sync()
+        self.edit("e", title="edited")
+        del self.google.listed[1]
+        self.google.gone.add("work")
+        self.sync(waiting=1)
+        (kept,) = self.rows()
+        self.sync(waiting=1)
+        self.assertEqual(list(self.rows()), [kept])
+        self.edit(kept, deleted=1)
+        self.sync()
+        self.assertEqual(self.rows(), {})
+
+    def test_one_calendar_failing_does_not_stop_the_rest(self):
+        for name in ("a", "b"):
+            self.google.add_calendar(name, accessRole="reader")
+            self.google.put(name, calendar=name, summary=name)
+        self.google.gone.add("a")
+        self.sync("partly")
+        self.assertEqual(self.titles(), ["b"])
+        self.google.gone.clear()
+        self.sync()
+        self.assertEqual(self.titles(), ["a", "b"])
+
+    def test_upgrade_keeps_changes(self):
+        self.google.put("e", summary="old")
+        self.google.put("f", summary="other")
+        self.db.executescript("""
+            DROP TABLE events; DROP TABLE calendars; PRAGMA user_version = 0;
+            CREATE TABLE events (id TEXT PRIMARY KEY, title TEXT NOT NULL, place TEXT NOT NULL DEFAULT '',
+                all_day INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, series TEXT, etag TEXT,
+                pending INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, edited INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE sync (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO sync VALUES ('token', '2'), ('fetched_all', '1');
+            INSERT INTO events VALUES ('e', 'mine', '', 0, 1797415200, 1797418800, NULL, '"1"', 1, 0, 9999999999999);
+            INSERT INTO events VALUES ('stale', 'stale', '', 0, 1797415200, 1797418800, NULL, '"1"', 0, 0, 0);""")
+        self.sync()
+        self.assertEqual(self.titles(), ["mine", "other"])
+        self.assertEqual(self.google.events["e"]["summary"], "mine")
+
+    # ---- Trouble ----
+
+    def test_offline_keeps_changes(self):
+        self.create()
+        with mock.patch.object(cs, "API", "http://127.0.0.1:1"):
+            self.sync("offline", 1)
+        for trouble in ((503, "backendError"), (429, "x"), (403, "rateLimitExceeded")):
+            self.google.broken = trouble
+            self.sync("offline", 1)
+        self.google.broken = None
+        self.sync()
+
+    def test_sign_in(self):
+        self.google.access = "changed"  # ours stopped working early, so it is refreshed
+        self.sync()
+        self.google.access, self.google.dead_login = "changed", True
+        self.sync("signin")
+        (cs.data_dir() / "google.json").unlink()
+        self.sync("signin")
+
+    def test_old_permission(self):
+        self.google.broken = (403, "insufficientPermissions")
+        self.sync("signin")
+
+    def test_login(self):
+        client = cs.data_dir() / "client.json"
+        client.write_text(json.dumps({"installed": {"client_id": "id", "client_secret": "secret"}}))
+        asked = {}
+
+        def browser(url):
+            asked.update(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+
+            def visit():
+                for state in ("forged", asked["state"]):
+                    with contextlib.suppress(urllib.error.HTTPError):
+                        query = urllib.parse.urlencode({"state": state, "code": state})
+                        urllib.request.urlopen(asked["redirect_uri"] + "/?" + query).close()
+            threading.Thread(target=visit).start()
+
+        with mock.patch.object(cs.webbrowser, "open", browser), contextlib.redirect_stdout(io.StringIO()):
+            cs.login(str(client))
+        sent = self.google.calls[-1][1]
+        self.assertEqual(sent["code"], asked["state"])  # not the forged one
+        digest = cs.hashlib.sha256(sent["code_verifier"].encode()).digest()
+        self.assertEqual(cs.base64.urlsafe_b64encode(digest).decode().rstrip("="), asked["code_challenge"])
+        self.assertEqual((cs.data_dir() / "google.json").stat().st_mode & 0o777, 0o600)
+        self.sync()
+
+
+if __name__ == "__main__":
+    unittest.main()

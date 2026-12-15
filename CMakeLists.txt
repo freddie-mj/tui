@@ -5,9 +5,13 @@ set(CMAKE_C_STANDARD 23)
 add_compile_options(-Wall -Wextra -g -fsanitize=address,undefined)
 add_link_options(-fsanitize=address,undefined)
 
+set(CALENDAR_SYNC_SCRIPT "${CMAKE_SOURCE_DIR}/sync/calendar_sync.py" CACHE FILEPATH "What keeps the calendar in step with Google")
+
 add_library(dashboard STATIC
         src/app.c
         src/app.h
+        src/calendar_sync.c
+        src/calendar_sync.h
         src/date.c
         src/date.h
         src/files.c
@@ -47,7 +51,11 @@ add_library(dashboard STATIC
         src/views/todo_view.h
         src/views/view.h)
 target_include_directories(dashboard PUBLIC src)
+target_compile_definitions(dashboard PUBLIC CALENDAR_SYNC_SCRIPT="${CALENDAR_SYNC_SCRIPT}")
 target_link_libraries(dashboard PUBLIC m)
 
 add_executable(tui src/main.c)
 target_link_libraries(tui PRIVATE dashboard)
+
+enable_testing()
+add_test(NAME calendar_sync COMMAND python3 ${CMAKE_SOURCE_DIR}/sync/test_calendar_sync.py)
