@@ -11,6 +11,8 @@ set(CALENDAR_SYNC_SCRIPT "${CMAKE_SOURCE_DIR}/sync/calendar_sync.py" CACHE FILEP
 add_library(dashboard STATIC
         src/app.c
         src/app.h
+        src/calendar.c
+        src/calendar.h
         src/calendar_sync.c
         src/calendar_sync.h
         src/date.c
@@ -19,6 +21,8 @@ add_library(dashboard STATIC
         src/files.h
         src/header.c
         src/header.h
+        src/hours.c
+        src/hours.h
         src/settings.c
         src/settings.h
         src/splash.c
@@ -42,6 +46,12 @@ add_library(dashboard STATIC
         src/tui/screen.h
         src/tui/terminal.c
         src/tui/terminal.h
+        src/views/calendar_agenda.c
+        src/views/calendar_agenda.h
+        src/views/calendar_form.c
+        src/views/calendar_form.h
+        src/views/calendar_panel.c
+        src/views/calendar_panel.h
         src/views/calendar_view.c
         src/views/calendar_view.h
         src/views/quote_view.c
@@ -53,7 +63,7 @@ add_library(dashboard STATIC
         src/views/view.h)
 target_include_directories(dashboard PUBLIC src)
 target_compile_definitions(dashboard PUBLIC CALENDAR_SYNC_SCRIPT="${CALENDAR_SYNC_SCRIPT}")
-target_link_libraries(dashboard PUBLIC m)
+target_link_libraries(dashboard PUBLIC m sqlite3)
 
 add_executable(tui src/main.c)
 target_link_libraries(tui PRIVATE dashboard)

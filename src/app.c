@@ -4,7 +4,6 @@
 
 #include "tui/glyphs.h"
 #include "tui/paint.h"
-#include "views/calendar_view.h"
 #include "views/quote_view.h"
 
 // The header is the first thing to go when space is short.
@@ -26,15 +25,17 @@ void app_init(App *app)
     *app = (App){ .focused = VIEW_TODO, .settings = settings_load() };
     todo_view_init(&app->todo);
     calendar_sync_start(&app->calendar_sync);
+    calendar_view_init(&app->calendar, &app->calendar_sync);
     header_init(&app->header);
     app->views[VIEW_TODO] = todo_view(&app->todo);
     app->views[VIEW_QUOTE] = quote_view();
-    app->views[VIEW_CALENDAR] = calendar_view(&app->calendar_sync);
+    app->views[VIEW_CALENDAR] = calendar_view(&app->calendar);
 }
 
 void app_free(App *app)
 {
     todo_view_free(&app->todo);
+    calendar_view_free(&app->calendar);
     calendar_sync_free(&app->calendar_sync);
 }
 
@@ -44,6 +45,7 @@ void app_update(App *app, const Screen *scr, const int64_t now_ms, const time_t 
     header_update(&app->header, theme_get(app->settings.theme), app->settings.mode, visible, now_ms, time);
     todo_view_update(&app->todo, day_from_tm(&app->header.state.now), scr->rows);
     calendar_sync_update(&app->calendar_sync, now_ms);
+    calendar_view_update(&app->calendar, time, scr->rows);
 }
 
 int app_timeout(const App *app, const int64_t now_ms, const int limit)

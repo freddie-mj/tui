@@ -4,6 +4,7 @@
 #include "calendar_sync.h"
 #include "header.h"
 #include "settings.h"
+#include "views/calendar_view.h"
 #include "views/todo_view.h"
 #include "views/view.h"
 
@@ -20,6 +21,7 @@ typedef struct {
     bool fullscreen;
     TodoState todo;
     CalendarSync calendar_sync;
+    CalendarState calendar;
     Settings settings;
     Header header;
     bool pasting;
