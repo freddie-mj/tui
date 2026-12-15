@@ -71,7 +71,7 @@ add_executable(tui src/main.c)
 target_link_libraries(tui PRIVATE dashboard)
 
 enable_testing()
-foreach(name quotes themes)
+foreach(name calendar quotes themes)
     add_executable(${name}_test tests/${name}_test.c)
     target_link_libraries(${name}_test PRIVATE dashboard)
     add_test(NAME ${name} COMMAND ${name}_test)

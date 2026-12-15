@@ -1,0 +1,155 @@
+// Checks how the app reads and changes events that come from several calendars.
+// The helper makes the database, so this also checks that the two agree about it.
+
+#include <sqlite3.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "calendar.h"
+#include "theme.h"
+#include "tui/paint.h"
+
+static int failures = 0;
+static char database[1024];
+
+static void expect(const bool ok, const char *what)
+{
+    if (!ok) {
+        printf("FAIL %s\n", what);
+        failures++;
+    }
+}
+
+static void sql(const char *text)
+{
+    sqlite3 *db = nullptr;
+    char *error = nullptr;
+    sqlite3_open(database, &db);
+    if (sqlite3_exec(db, text, nullptr, nullptr, &error) != SQLITE_OK) {
+        printf("FAIL %s\n", error);
+        failures++;
+        sqlite3_free(error);
+    }
+    sqlite3_close(db);
+}
+
+static int count(const char *query)
+{
+    sqlite3 *db = nullptr;
+    sqlite3_stmt *row = nullptr;
+    sqlite3_open(database, &db);
+    const bool ok = sqlite3_prepare_v2(db, query, -1, &row, nullptr) == SQLITE_OK && sqlite3_step(row) == SQLITE_ROW;
+    const int number = ok ? sqlite3_column_int(row, 0) : -1;
+    sqlite3_finalize(row);
+    sqlite3_close(db);
+    return number;
+}
+
+static const CalendarEvent *find(const Calendar *calendar, const char *title)
+{
+    for (int i = 0; i < calendar->event_count; i++) {
+        if (strcmp(calendar->events[i].fields.title, title) == 0) {
+            return &calendar->events[i];
+        }
+    }
+    return nullptr;
+}
+
+static void test_reading()
+{
+    sql("INSERT INTO calendars (id, name, colour, writable, shown, token) VALUES"
+        " ('primary', 'Me', 0x0088AA, 1, 1, 't'), ('work', 'Work', 0xFF0000, 1, 1, 't'),"
+        " ('a-holidays', 'Holidays', NULL, 0, 1, 't'), ('off', 'Off', 1, 1, 0, NULL);"
+        "INSERT INTO events (calendar, id, uid, title, all_day, start, end, pending) VALUES"
+        " ('primary', '1', 'u1', 'mine', 0, 1000, 2000, 0), ('work', '1', 'u1', 'work copy', 0, 1000, 2000, 0),"
+        " ('a-holidays', '2', 'u2', 'their copy', 0, 1000, 2000, 0), ('work', '2b', 'u2', 'my copy', 0, 1000, 2000, 0),"
+        " ('work', '3_1', 'u3', 'monday', 0, 3000, 4000, 0), ('work', '3_2', 'u3', 'tuesday', 0, 90000, 91000, 0),"
+        " ('a-holidays', '4', 'u4', 'holiday', 1, 400, 401, 0), ('a-holidays', '5', 'u5', 'refused', 1, 401, 402, 1),"
+        " ('gone', '6', NULL, 'unsent', 1, 402, 403, 1), ('primary', '7', NULL, 'new', 1, 402, 403, 1);");
+
+    Calendar calendar = {0};
+    calendar_load(&calendar);
+    expect(calendar.store == CALENDAR_STORE_OK && calendar.fetched, "it loads");
+    expect(calendar.shown == 3, "three calendars are shown");
+    expect(calendar.event_count == 8, "copies of the same event show once");
+    expect(find(&calendar, "mine") != nullptr, "the main calendar's copy comes first");
+    expect(find(&calendar, "my copy") != nullptr, "a copy that can be edited comes before one that can't");
+    expect(find(&calendar, "monday") != nullptr && find(&calendar, "tuesday") != nullptr, "occurrences of a series all show");
+
+    const CalendarEvent *event = find(&calendar, "holiday");
+    expect(event != nullptr && !event->editable && event->colour == NO_COLOUR, "a calendar that can't be written to");
+    expect(event != nullptr && strcmp(event->calendar_name, "Holidays") == 0, "its name");
+    event = find(&calendar, "my copy");
+    expect(event != nullptr && event->editable && event->colour == 0xFF0000, "a calendar that can");
+    event = find(&calendar, "refused");
+    expect(event != nullptr && event->editable, "a change that was refused can be taken back");
+    event = find(&calendar, "unsent");
+    expect(event != nullptr && event->editable && event->colour == NO_COLOUR, "a change to a calendar that has gone");
+    calendar_free(&calendar);
+}
+
+static void test_changing()
+{
+    Calendar calendar = {0};
+    calendar_load(&calendar);
+    char id[64];
+    const EventFields fields = { .title = "changed", .place = "", .start = 1000, .end = 2000 };
+    expect(calendar_change(find(&calendar, "mine"), &fields, id, sizeof(id)), "changing saves");
+    expect(count("SELECT count(*) FROM events WHERE title = 'changed' AND pending AND edited > 0") == 1, "only one copy changes");
+    expect(count("SELECT count(*) FROM events WHERE calendar = 'work' AND title = 'work copy' AND NOT pending") == 1, "the other is left alone");
+
+    expect(calendar_delete(find(&calendar, "my copy")), "deleting saves");
+    expect(count("SELECT count(*) FROM events WHERE deleted") == 1, "only one copy is deleted");
+    expect(count("SELECT count(*) FROM events WHERE deleted AND calendar = 'work' AND id = '2b'") == 1, "the right one");
+
+    sql("DELETE FROM events WHERE title = 'monday'");
+    const EventFields late = { .title = "late edit", .place = "", .start = 3000, .end = 4000 };
+    expect(calendar_change(find(&calendar, "monday"), &late, id, sizeof(id)), "changing one that has gone saves it");
+    expect(count("SELECT count(*) FROM events WHERE title = 'late edit' AND calendar = 'work' AND etag IS NULL") == 1, "in the same calendar");
+
+    const EventFields fresh = { .title = "fresh", .place = "", .all_day = true, .start = 500, .end = 501 };
+    expect(calendar_add(&fresh, id), "adding saves");
+    expect(count("SELECT count(*) FROM events WHERE title = 'fresh' AND calendar = 'primary' AND pending") == 1, "in the main calendar");
+    calendar_free(&calendar);
+}
+
+static void test_colours()
+{
+    for (int i = 0; i < THEME_COUNT * MODE_COUNT; i++) {
+        const Palette *colours = &theme_get(i / MODE_COUNT)->colours[i % MODE_COUNT];
+        const uint32_t backgrounds[] = { colours->panel, colours->raised, colours->select };
+        for (int j = 0; j < 3; j++) {
+            bool ok = true;
+            for (uint32_t colour = 0; colour <= 0xFFFFFF; colour += 0x0F0F1) {
+                ok = ok && colour_contrast(visible_colour(colour, colours->text, backgrounds[j]), backgrounds[j]) >= 3;
+            }
+            expect(ok, "every colour can be seen");
+        }
+    }
+    expect(visible_colour(0xFFFFFF, 0x888888, 0x000000) == 0xFFFFFF, "a colour that is clear enough is left alone");
+}
+
+int main()
+{
+    char folder[] = "/tmp/calendar_test.XXXXXX", command[2048];
+    if (mkdtemp(folder) == nullptr) {
+        perror("Could not make a folder");
+        return 1;
+    }
+    setenv("XDG_DATA_HOME", folder, 1);
+    snprintf(database, sizeof(database), "%s/tui/calendar.db", folder);
+
+    // with nobody signed in, this only makes the database
+    snprintf(command, sizeof(command), "python3 -I '%s' sync 2>/dev/null", CALENDAR_SYNC_SCRIPT);
+    expect(system(command) == 0, "the helper runs");
+    test_reading();
+    test_changing();
+    test_colours();
+
+    snprintf(command, sizeof(command), "rm -r '%s'", folder);
+    system(command);
+    printf("%s\n", failures == 0 ? "ok" : "failed");
+    return failures != 0;
+}

@@ -61,6 +61,17 @@ void calendar_paint_month(const CalendarState *state, const Screen *scr, const R
     }
 }
 
+void calendar_paint_mark(const CalendarState *state, const Screen *scr, const Rect area, const Palette *colours, const int row, const int col, const CalendarEvent *event)
+{
+    const Cell *cell = cell_at(scr, area, row, col);
+    if (state->calendar.shown < 2 || event->colour == NO_COLOUR || cell == nullptr) {
+        return;
+    }
+    const uint8_t plain = 0;
+    const uint32_t colour = visible_colour(event->colour, colours->text, cell->bg);
+    stamp(scr, area, "▌", row, col, &colour, nullptr, &plain);
+}
+
 static void paint_panel_event(const CalendarState *state, const Screen *scr, const Rect column, const Palette *colours, const int row, const int index)
 {
     const uint8_t plain = 0;
@@ -75,6 +86,7 @@ static void paint_panel_event(const CalendarState *state, const Screen *scr, con
     }
     const int length_col = column.cols - text_cells(length);
     stamp(scr, column, start, row, 0, past ? &colours->muted : &colours->lilac, nullptr, &plain);
+    calendar_paint_mark(state, scr, column, colours, row, PANEL_TITLE - 1, event);
     stamp_cut(scr, column, agenda_title(event), row, PANEL_TITLE, length_col - PANEL_TITLE - 1, past ? &colours->muted : &colours->text, &plain);
     stamp(scr, column, length, row, length_col, &colours->muted, nullptr, &plain);
 }

@@ -1,5 +1,6 @@
 #include "paint.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "glyphs.h"
@@ -15,6 +16,32 @@ uint32_t mix_colour(const uint32_t from, const uint32_t to, const int step, cons
         const int a = (int)(from >> shift & 0xFF);
         const int b = (int)(to >> shift & 0xFF);
         mixed |= (uint32_t)(a + (b - a) * step / steps) << shift;
+    }
+    return mixed;
+}
+
+static double brightness(const uint32_t colour)
+{
+    static constexpr double WEIGHTS[] = { 0.0722, 0.7152, 0.2126 }; // blue, green, red
+    double sum = 0;
+    for (int i = 0; i < 3; i++) {
+        const double part = (colour >> 8 * i & 0xFF) / 255.0;
+        sum += WEIGHTS[i] * (part <= 0.04045 ? part / 12.92 : pow((part + 0.055) / 1.055, 2.4));
+    }
+    return sum;
+}
+
+double colour_contrast(const uint32_t one, const uint32_t two)
+{
+    const double a = brightness(one), b = brightness(two);
+    return (fmax(a, b) + 0.05) / (fmin(a, b) + 0.05);
+}
+
+uint32_t visible_colour(const uint32_t colour, const uint32_t towards, const uint32_t bg)
+{
+    uint32_t mixed = colour;
+    for (int step = 1; step <= 10 && colour_contrast(mixed, bg) < 3; step++) {
+        mixed = mix_colour(colour, towards, step, 10);
     }
     return mixed;
 }

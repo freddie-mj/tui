@@ -9,6 +9,7 @@
 #include "hours.h"
 #include "tui/paint.h"
 
+#define MARK_COL 8 // the colour of the calendar it is in
 #define TITLE_CELLS 30
 #define PLACE_FROM_END 26
 #define PLACE_CELLS 17
@@ -260,6 +261,7 @@ static void paint_event(const Rows *rows, const CalendarState *state, const int 
     const bool past = agenda_is_past(state, index);
     const int title_cells = text_cells(agenda_title(event));
     rows_put(rows, row, 0, DETAIL_COL - 1, start, past ? colours->muted : colours->lilac, false, selected);
+    calendar_paint_mark(state, rows->scr, rows->area, colours, row, rows->left + MARK_COL, event);
     rows_put(rows, row, DETAIL_COL, TITLE_CELLS, agenda_title(event), past ? colours->muted : colours->text, false, selected);
     if (event->waiting) {
         rows_put(rows, row, DETAIL_COL + (title_cells < TITLE_CELLS ? title_cells : TITLE_CELLS) + 1, 1, "*", colours->gold, true, selected);

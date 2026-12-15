@@ -13,6 +13,11 @@
 // The colour `step` of the way from one colour to another, where `steps` is the whole way.
 uint32_t mix_colour(uint32_t from, uint32_t to, int step, int steps);
 
+// How far apart two colours are in brightness, from 1 to 21. Shapes need 3 to be easy to see.
+double colour_contrast(uint32_t one, uint32_t two);
+// Moves a colour towards another, only as far as it takes to stand out from bg.
+uint32_t visible_colour(uint32_t colour, uint32_t towards, uint32_t bg);
+
 void fill(const Screen *scr, Rect area, uint32_t cp, const uint32_t *fg, const uint32_t *bg, const uint8_t *attributes);
 void fill_gradient(const Screen *scr, Rect area, uint32_t top, uint32_t bottom);
 // Fills one row with a character, keeping the background that is already there.
