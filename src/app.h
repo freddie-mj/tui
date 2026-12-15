@@ -3,6 +3,7 @@
 
 #include "calendar_sync.h"
 #include "header.h"
+#include "quotes.h"
 #include "settings.h"
 #include "views/calendar_view.h"
 #include "views/todo_view.h"
@@ -20,6 +21,7 @@ typedef struct {
     ViewId focused;
     bool fullscreen;
     TodoState todo;
+    Quotes quotes;
     CalendarSync calendar_sync;
     CalendarState calendar;
     Settings settings;

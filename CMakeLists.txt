@@ -23,6 +23,8 @@ add_library(dashboard STATIC
         src/header.h
         src/hours.c
         src/hours.h
+        src/quotes.c
+        src/quotes.h
         src/settings.c
         src/settings.h
         src/splash.c
@@ -69,7 +71,7 @@ add_executable(tui src/main.c)
 target_link_libraries(tui PRIVATE dashboard)
 
 enable_testing()
-foreach(name themes)
+foreach(name quotes themes)
     add_executable(${name}_test tests/${name}_test.c)
     target_link_libraries(${name}_test PRIVATE dashboard)
     add_test(NAME ${name} COMMAND ${name}_test)

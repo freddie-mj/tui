@@ -24,17 +24,19 @@ void app_init(App *app)
 {
     *app = (App){ .focused = VIEW_TODO, .settings = settings_load() };
     todo_view_init(&app->todo);
+    quotes_load(&app->quotes);
     calendar_sync_start(&app->calendar_sync);
     calendar_view_init(&app->calendar, &app->calendar_sync);
     header_init(&app->header);
     app->views[VIEW_TODO] = todo_view(&app->todo);
-    app->views[VIEW_QUOTE] = quote_view();
+    app->views[VIEW_QUOTE] = quote_view(&app->quotes);
     app->views[VIEW_CALENDAR] = calendar_view(&app->calendar);
 }
 
 void app_free(App *app)
 {
     todo_view_free(&app->todo);
+    quotes_free(&app->quotes);
     calendar_view_free(&app->calendar);
     calendar_sync_free(&app->calendar_sync);
 }
